@@ -4529,12 +4529,14 @@ html body :is(div,section,article,aside,form,fieldset,details):is(:has(> table),
     out.sort(function (a, b) { return (a.段 - b.段) || (b.点 - a.点) || (索引日[b.i] - 索引日[a.i]); });
     return out.slice(0, 12).map(function (c) { var o2 = { 段: c.段, わけ: c.わけ }; 索引.列.forEach(function (col, ci) { o2[col] = 行[c.i][ci]; }); o2.recordId = String(o2.recordId); return o2; });
   }
+  window.AI起票を開く = function () { AI起票を開く(); };   // AIDROP-1: 落とす・貼るところ（別の場所）から開く
   function AI起票を開く() {
     var old = $('fm-ai-kihyo'); if (old) old.remove();
     var m = document.createElement('div'); m.id = 'fm-ai-kihyo';
     m.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,.45);z-index:9999;display:flex;align-items:flex-start;justify-content:center;overflow:auto;padding:4vh 8px';
     m.innerHTML = '<div style="background:#fff;border-radius:8px;padding:16px 18px;width:min(900px,98vw);font-size:13px;box-shadow:0 10px 40px rgba(0,0,0,.3)">'
       + '<div style="display:flex;align-items:center;gap:8px"><b style="font-size:15px">🤖 AI で' + 起こす種別 + 'を起こす</b><button id="aik-x" style="margin-left:auto;padding:3px 12px">閉じる</button></div>'
+      + '<div style="margin:6px 0;padding:8px 10px;border:2px dashed #7c3aed;background:#faf5ff;color:#5b21b6;font-weight:700">📄 FAX・スキャン・注文書の PDF や画像は、この画面に<u>落とす</u>か、画面の写しを<u>貼る（Ctrl+V）</u>だけで AI が文字に起こして下の欄に入れます。<span id="aik-drop-st" style="font-weight:400;color:#475569"></span></div>'
       + '<div style="color:#475569;margin:4px 0 6px">メールの文や表計算の行をそのまま貼ってください。AI が 得意先・ユーザー・品名・仕様・数量 に分け、前回の伝票（リピート）を探します。<b>同じものがあればそれを元に、無ければ似たものを流用</b>して起こします。最後の「保存」はご自身で。</div>'
       + '<textarea id="aik-in" rows="5" style="width:100%;box-sizing:border-box;font-size:13px;padding:6px 8px" placeholder="例）トゥワイス	&quot;キンダイメンテナンス&#10;名刺（吉岡大輝）&quot;	4/0　レーザーハイマット9	100	枚"></textarea>'
       + '<div style="margin:6px 0;display:flex;gap:8px;align-items:center"><button id="aik-go" style="padding:5px 16px;background:#1a1a1a;color:#fff;border:0;border-radius:4px">読み取って探す</button><label style="display:inline-flex;align-items:center;gap:4px;font-weight:700;color:#5b21b6" title="オンにすると、起票 → 読み取った値を入れる → FileMaker に保存 まで確認なしで進めます。品名・数量が読めないときと、元にする伝票が無いときは保存せずに止めます"><input type="checkbox" id="aik-auto"' + (AI自動保存() ? ' checked' : '') + '>保存まで AI に任せる</label><span id="aik-msg" style="color:#475569"></span></div>'
@@ -6579,15 +6581,45 @@ body.num-off .num-col{ display:none !important; }
     return '対応していない項目';
   }
   // ファイルを画面に落とす／画像を貼る（Ctrl+V）だけで読み取りを始める
+  // AIDROP-1（11/29 本多さん「情報をドロップかコピペして AI 起票」）: 伝票を開いていないとき、または AI 起票の窓が開いているときに落とす・貼ると、
+  //   AI が文字に起こして AI 起票の欄に入れ、そのまま「読み取って探す」まで進める。伝票を開いているときは今までどおり突き合わせ
+  function AI起票へ(file, text) {
+    try { if (!$('fm-ai-kihyo') && window.AI起票を開く) window.AI起票を開く(); } catch (e) {}
+    var ta = $('aik-in'), st = $('aik-drop-st'); if (!ta) { alert('AI 起票の窓を開けませんでした'); return; }
+    var 入れる = function (s) { s = String(s || '').trim(); if (!s) { if (st) st.textContent = '　読める文字がありませんでした'; return; } ta.value = (ta.value.trim() ? ta.value.trim() + '\n\n' : '') + s; if (st) st.textContent = '　✔ 入れました。読み取って探します…'; try { $('aik-go').click(); } catch (e) {} };
+    if (text != null) { 入れる(text); return; }
+    if (/^text\/|json|csv/.test(file.type) || /\.(txt|csv|tsv|eml|md)$/i.test(file.name)) { file.text().then(function (s) { 入れる('【' + file.name + '】\n' + s.slice(0, 8000)); }); return; }
+    if (st) st.textContent = '　⏳ ' + file.name + ' を AI が読んでいます…（数十秒）';
+    画像に(file).then(function (imgs) { return AI('claudeVision', { images: imgs, maxTokens: 3000, prompt: '印刷会社に届いた FAX・スキャン・注文書です。書いてある文字をすべて、そのまま書き起こしてください。表は 1 行ずつ「項目：内容」の形で。手書きも読めるものは読み、読めないところは「（読めず）」と書く。説明や前置きは書かない。' }); })
+      .then(function (s) { 入れる('【' + file.name + ' を AI が書き起こしたもの】\n' + s); })
+      .catch(function (e) { if (st) st.textContent = '　⚠ 読めませんでした: ' + String(e && e.message || e).slice(0, 80); });
+  }
+  // AIDROP-2: 伝票を開いていないときは、画面の上に「落とす・貼る」場所を出す（検索の欄にカーソルがあっても、ここに貼れば AI 起票になる）
+  (function () { function 置く() { var box = $('ai-dropbox'), 開いている = !!(今の伝票() || {}).番号;
+      if (!box) { var host = document.querySelector('.fm-wrap') || document.body; box = document.createElement('div'); box.id = 'ai-dropbox';
+        box.style.cssText = 'margin:8px 0;padding:10px 12px;border:2.5px dashed #7c3aed;background:#faf5ff;display:flex;gap:10px;align-items:center;flex-wrap:wrap;font-size:13px';
+        box.innerHTML = '<b style="color:#5b21b6;font-size:14px">🤖 AI で起票</b><span style="color:#5b21b6">FAX・スキャン・注文書（PDF・画像）を<b>この画面に落とす</b>か、メールの文や画面の写しを右の欄に<b>貼る（Ctrl+V）</b>と、AI が読んで起票の候補を出します</span>'
+          + '<textarea id="ai-dropbox-ta" rows="1" placeholder="ここに貼る（Ctrl+V）" style="flex:1;min-width:220px;font:inherit;padding:6px 8px;border:1.5px solid #7c3aed;resize:none"></textarea>';
+        var anchor = document.querySelector('.fm-form, #fm-form, form') || null; if (anchor && anchor.parentNode) anchor.parentNode.insertBefore(box, anchor); else document.body.insertBefore(box, document.body.children[1] || null);
+        var ta = $('ai-dropbox-ta');
+        ta.addEventListener('paste', function (ev) { var it = Array.prototype.filter.call((ev.clipboardData && ev.clipboardData.items) || [], function (x) { return x.kind === 'file' && /image|pdf/.test(x.type); })[0];
+          if (it) { ev.preventDefault(); ev.stopPropagation(); var f = it.getAsFile(); if (f) AI起票へ(new File([f], '貼り付け_' + 今日() + '.' + (f.type.split('/')[1] || 'png'), { type: f.type })); return; }
+          var tx = (ev.clipboardData && ev.clipboardData.getData('text')) || ''; if (tx.trim()) { ev.preventDefault(); ev.stopPropagation(); AI起票へ(null, tx); } }); }
+      box.style.display = 開いている ? 'none' : 'flex'; }
+    try { 置く(); setInterval(置く, 1500); } catch (e) {} })();
   function 落として読む(file) {
-    var t = 今の伝票(); if (!t || !t.番号) { alert('先に伝票を開いてから、紙・FAX を落としてください'); return; }
+    var t = 今の伝票(); if ($('fm-ai-kihyo') || !t || !t.番号) { AI起票へ(file); return; }
     突き合わせを開く(); try { var dt = new DataTransfer(); dt.items.add(file); $('kc-f').files = dt.files; } catch (e) { return; } $('kc-go').click();
   }
   document.addEventListener('dragover', function (ev) { if (ev.dataTransfer && Array.prototype.indexOf.call(ev.dataTransfer.types || [], 'Files') >= 0) { ev.preventDefault(); document.body.classList.add('kc-drop'); } });
   document.addEventListener('dragleave', function (ev) { if (!ev.relatedTarget) document.body.classList.remove('kc-drop'); });
-  document.addEventListener('drop', function (ev) { document.body.classList.remove('kc-drop'); var f = ev.dataTransfer && ev.dataTransfer.files && ev.dataTransfer.files[0]; if (!f || ev.target && ev.target.type === 'file') return; if (!/pdf|image/i.test(f.type) && !/\.(pdf|jpe?g|png|gif|webp)$/i.test(f.name)) return; ev.preventDefault(); 落として読む(f); });
-  document.addEventListener('paste', function (ev) { var a = document.activeElement; if (a && (/INPUT|TEXTAREA|SELECT/.test(a.tagName) || a.isContentEditable)) return; var it = Array.prototype.filter.call((ev.clipboardData && ev.clipboardData.items) || [], function (x) { return x.kind === 'file' && /image|pdf/.test(x.type); })[0]; if (!it) return; ev.preventDefault(); var f = it.getAsFile(); if (f) 落として読む(new File([f], '貼り付け_' + 今日() + '.' + (f.type.split('/')[1] || 'png'), { type: f.type })); });
-  (function () { var st = document.createElement('style'); st.textContent = '.kc-filled{ background:#ecfdf5 !important; outline:2px solid #10b981; }\nbody.kc-drop::after{ content:"📄 ここに落とすと AI が読んで、入力と突き合わせます"; position:fixed; inset:12px; border:4px dashed #b45309; border-radius:14px; background:rgba(255,251,235,.85); display:flex; align-items:center; justify-content:center; font-size:22px; font-weight:700; color:#92400e; z-index:99999; pointer-events:none; }'; document.head.appendChild(st); })();
+  document.addEventListener('drop', function (ev) { document.body.classList.remove('kc-drop'); var f = ev.dataTransfer && ev.dataTransfer.files && ev.dataTransfer.files[0]; if (!f || ev.target && ev.target.type === 'file') return; var _ai = !!$('fm-ai-kihyo') || !(今の伝票() || {}).番号; if (!/pdf|image/i.test(f.type) && !/\.(pdf|jpe?g|png|gif|webp)$/i.test(f.name)) { if (_ai && (/^text\//.test(f.type) || /\.(txt|csv|tsv|eml|md)$/i.test(f.name))) { ev.preventDefault(); AI起票へ(f); } return; } ev.preventDefault(); 落として読む(f); });
+  document.addEventListener('paste', function (ev) { var a = document.activeElement; var _it0 = Array.prototype.filter.call((ev.clipboardData && ev.clipboardData.items) || [], function (x) { return x.kind === 'file' && /image|pdf/.test(x.type); })[0];
+    if (_it0 && $('fm-ai-kihyo')) { ev.preventDefault(); var f0 = _it0.getAsFile(); if (f0) AI起票へ(new File([f0], '貼り付け_' + 今日() + '.' + (f0.type.split('/')[1] || 'png'), { type: f0.type })); return; }   // AIDROP-1: AI 起票の窓では、欄にカーソルがあっても画像の貼り付けを読む
+    if (a && (/INPUT|TEXTAREA|SELECT/.test(a.tagName) || a.isContentEditable)) return;
+    if (!_it0 && !(今の伝票() || {}).番号) { var tx = (ev.clipboardData && ev.clipboardData.getData('text')) || ''; if (tx.trim().length >= 10) { ev.preventDefault(); AI起票へ(null, tx); } return; }   // 伝票を開いていない画面に文を貼る → AI 起票
+    var it = Array.prototype.filter.call((ev.clipboardData && ev.clipboardData.items) || [], function (x) { return x.kind === 'file' && /image|pdf/.test(x.type); })[0]; if (!it) return; ev.preventDefault(); var f = it.getAsFile(); if (f) 落として読む(new File([f], '貼り付け_' + 今日() + '.' + (f.type.split('/')[1] || 'png'), { type: f.type })); });
+  (function () { var st = document.createElement('style'); st.textContent = '.kc-filled{ background:#ecfdf5 !important; outline:2px solid #10b981; }\nbody.kc-drop::after{ content:"📄 ここに落とすと AI が読みます（伝票を開いているとき＝入力と突き合わせ／開いていないとき＝AI で起票）"; position:fixed; inset:12px; border:4px dashed #b45309; border-radius:14px; background:rgba(255,251,235,.85); display:flex; align-items:center; justify-content:center; font-size:22px; font-weight:700; color:#92400e; z-index:99999; pointer-events:none; }'; document.head.appendChild(st); })();
   window.突き合わせを開く = 突き合わせを開く;
   function 始める() { 箱(); 描く(); }
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', function () { setTimeout(始める, 600); }); else setTimeout(始める, 600);
