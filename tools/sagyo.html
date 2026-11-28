@@ -82,6 +82,8 @@
   body.color #paper table.box th, body.color #paper table.box td.lbl{ background:#f1f5f9; -webkit-print-color-adjust:exact; print-color-adjust:exact; }
   .shunote{ font-size:7.5pt; color:#475569; margin:0.6mm 0 0; } .needbox{ border:0.5mm solid #b91c1c; padding:0.9mm 2.4mm; margin:0 0 1.2mm; font-size:9pt; font-weight:900; }
   body.color .needbox{ background:#fee2e2; color:#7f1d1d; -webkit-print-color-adjust:exact; print-color-adjust:exact; }
+  #paper.seizo .sheet.gaichu-in{ height:auto; min-height:0; page-break-before:always; break-before:page; }
+  #paper.seizo .sheet.gaichu-in td, #paper.seizo .sheet.gaichu-in th{ font-size:9.5pt; padding:1mm 1.6mm; height:auto; }
   .legend{ font-size:7.5pt; margin:0 0 1mm; display:none; } body.color .legend{ display:block; }
   .legend i{ display:inline-block; width:3mm; height:3mm; vertical-align:-0.4mm; margin:0 1mm 0 3mm; border:0.2mm solid #555; -webkit-print-color-adjust:exact; print-color-adjust:exact; }
   #rec{ display:flex; justify-content:space-between; align-items:flex-start; gap:6mm; margin:0 0 2mm; font-size:8.5pt; }
@@ -122,6 +124,8 @@
   <span style="display:inline-flex;border:1px solid #cbd5e1;border-radius:6px;overflow:hidden;margin-left:6px">
     <button type="button" id="k-gaichu" onclick="種類を変える('gaichu')" style="border:0;padding:3px 10px;cursor:pointer;background:#1a1a1a;color:#fff">外注</button>
     <button type="button" id="k-seizo" onclick="種類を変える('seizo')" style="border:0;padding:3px 10px;cursor:pointer;background:#fff">製造</button>
+    <button type="button" id="k-kami" onclick="種類を変える('kami')" style="border:0;padding:3px 10px;cursor:pointer;background:#fff" title="用紙の手配のリスト（発注・入荷のチェック欄つき）">紙手配</button>
+    <button type="button" id="k-set" onclick="種類を変える('set')" style="border:0;padding:3px 10px;cursor:pointer;background:#fff;font-weight:700" title="製造指示書 ＋（外注があれば）外注指示書 ＋ 紙手配リスト を 1 回で出します">3 点セット</button>
   </span>
   <input id="no" placeholder="伝票番号" autocomplete="off">
   <button id="go">出す</button>
@@ -144,13 +148,13 @@
 var $ = function (id) { return document.getElementById(id); };
 // SAGYO-2: 指示書の種類。gaichu＝外注指示書（FileMaker と同じ紙）／seizo＝製造指示書（内製用）
 var 種類 = 'gaichu', 直近 = null;
-function 種類を変える(k) { 種類 = (k === 'seizo') ? 'seizo' : 'gaichu';
-  $('kind-label').textContent = 種類 === 'seizo' ? '製造指示書' : '外注指示書';
-  $('k-gaichu').style.background = 種類 === 'gaichu' ? '#1a1a1a' : '#fff'; $('k-gaichu').style.color = 種類 === 'gaichu' ? '#fff' : '#1a1a1a';
-  $('k-seizo').style.background = 種類 === 'seizo' ? '#1a1a1a' : '#fff'; $('k-seizo').style.color = 種類 === 'seizo' ? '#fff' : '#1a1a1a';
-  try { var u = new URL(location.href); if (種類 === 'seizo') u.searchParams.set('type', 'seizo'); else u.searchParams.delete('type'); history.replaceState(null, '', u); } catch (e) {}
-  if (直近) 描く(直近);
+function 種類を変える(k) { 種類 = (k === 'seizo' || k === 'kami' || k === 'set') ? k : 'gaichu';
+  $('kind-label').textContent = { seizo: '製造指示書', gaichu: '外注指示書', kami: '紙手配リスト', set: '指示書 3 点セット' }[種類];
+  ['gaichu', 'seizo', 'kami', 'set'].forEach(function (x) { var b = $('k-' + x); if (!b) return; b.style.background = 種類 === x ? '#1a1a1a' : '#fff'; b.style.color = 種類 === x ? '#fff' : '#1a1a1a'; });
+  try { var u = new URL(location.href); if (種類 !== 'gaichu') u.searchParams.set('type', 種類); else u.searchParams.delete('type'); history.replaceState(null, '', u); } catch (e) {}
+  if (束) 束を描く(); else if (直近) 描く(直近);
 }
+function 記録の種類() { return 種類 === 'gaichu' ? 'gaichu' : 'seizo'; }   // SET-1: 紙手配・3 点セットの出力記録は製造指示書として扱う
 function esc(s) { return String(s == null ? '' : s).replace(/[&<>"]/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]; }); }
 function 数(v) { var x = Number(v); return (v === '' || v == null || isNaN(x)) ? '' : x.toLocaleString(); }
 function 和暦(d) { var y = d.getFullYear(), m = ('0' + (d.getMonth() + 1)).slice(-2), dd = ('0' + d.getDate()).slice(-2); var r = y - 2018; return '令和' + (r === 1 ? '元' : r) + '年' + m + '月' + dd + '日'; }
@@ -168,10 +172,38 @@ function 得意先名(code) { var m = マスタ['得意先マスタ']; if (!m) r
 function 社員名(code) { var m = マスタ['社員マスタ']; if (!m) return ''; var h = m.行.filter(function (r) { return String(r['社員コード']) === String(code); })[0]; return h ? h['氏名'] : ''; }
 
 // ---- 紙を描く（FileMaker の作業指示書テーブルと同じ対応: 色数裏=色MAX、バック/カーボン色=スポット色、穴=ファイル穴、左中右=マージナルパンチa/b/c）
+// SET-1（11/29 本多さん「Tokiwa Hub から 製造指示書・外注指示書・紙手配用のリスト が出せるように。そしたら一度に終わる」）:
+//   種類に「紙手配」と「3 点セット」を足す。セット＝製造指示書 ＋（外注があれば）外注指示書 ＋ 紙手配リスト を 1 回の印刷で
 function 描く(f) {
   直近 = f;
+  if (種類 === 'set') { セットを描く(f); return; }
+  if (種類 === 'kami') { $('paper').className = 'seizo'; $('paper').innerHTML = '<div class="sheet">' + テスト帯() + 紙手配HTML([{ f: f, 手配: 手配 }]) + '</div>'; return; }
   if (種類 === 'seizo') { 製造を描く(f); return; }
   $('paper').className = '';
+  var r = 外注HTML(f); $('paper').innerHTML = r.h; 種別で整える(f, r.snap);
+  QRを描く(); 確認を出す(f);
+}
+function セットを描く(f) {
+  製造を描く(f); var 写し = 今の写し, add = '';
+  if (外注行.length) { var g = 外注HTML(f); add += '<div class="sheet gaichu-in">' + テスト帯() + g.h + '</div>'; }
+  今の写し = 写し;   // 出力の記録は製造指示書の中身で残す
+  var km = 紙手配HTML([{ f: f, 手配: 手配 }]); if (km) add += '<div class="sheet">' + テスト帯() + km + '</div>';
+  $('paper').insertAdjacentHTML('beforeend', add); QRを描く();
+}
+// 紙手配リスト: 伝票ごとの用紙の行（紙質か品名が入っている行）を 1 枚の表に。発注・入荷のチェック欄つき
+function 紙手配HTML(items) {
+  var rows = [], 元 = 手配;
+  (items || []).forEach(function (it) { var f = it.f || {}; 手配 = it.手配 || {}; var due = 納期の表示(f['納期']), 得 = ''; try { 得 = 得意先名(f['得意先コード']) || ''; } catch (e) {}
+    for (var i = 1; i <= 10; i++) { var n = i === 10 ? 0 : i, g = function (k) { var v = f[k + n]; return v == null ? '' : String(v); };
+      if (!g('紙質').trim() && !g('品名').trim()) continue;
+      rows.push('<tr><td class="c"><b>' + esc(f['伝票番号']) + '</b></td><td style="white-space:normal">' + esc(得) + '<br><b>' + esc(f['製品名']) + '</b></td><td class="c">' + esc(due.t) + esc(due.w) + '</td><td class="rn">' + (n === 0 ? '表紙' : ('0' + n)) + '</td>'
+        + '<td><b>' + esc(g('紙質')) + '</b></td><td class="small">' + esc(g('メーカー')) + '</td><td class="small" style="white-space:normal">' + esc(g('品名')) + '</td><td class="c">' + esc(g('サイズ')) + '</td><td class="c">' + esc(g('切数')) + '</td><td class="c">' + esc(g('面付')) + '</td>'
+        + '<td class="r">' + esc(数(g('実用数'))) + '</td><td class="r">' + esc(数(g('標準予備数_加減算済'))) + '</td><td class="r"><b style="font-size:11pt">' + esc(数(g('合計数'))) + '</b></td><td class="small"><span class="' + (/未発注/.test(手配文('用紙', n === 0 ? '表紙' : n)) ? 'chg' : '') + '">' + esc(手配文('用紙', n === 0 ? '表紙' : n)) + '</span></td><td class="c"><span class="chk"></span></td><td class="c"><span class="chk"></span></td></tr>'); } });
+  手配 = 元; if (!rows.length) return '';
+  return '<div class="hero"><div class="hl" style="background:#7c2d12"><div class="ttl">紙手配リスト</div><div class="no" style="font-size:13pt">' + (items.length === 1 ? esc(items[0].f['伝票番号']) : items.length + ' 件') + '</div><div class="sub">' + esc(和暦(new Date())) + '</div></div><div class="hc"><div class="item">用紙の手配（' + rows.length + ' 行）</div><div class="sz">在庫紙は在庫から。仕入・外注手配は、発注したら「発注」、届いたら「入荷」にチェック</div></div></div>'
+    + '<table class="box"><colgroup><col style="width:17mm"><col style="width:36mm"><col style="width:15mm"><col style="width:8mm"><col style="width:26mm"><col style="width:16mm"><col><col style="width:12mm"><col style="width:9mm"><col style="width:9mm"><col style="width:13mm"><col style="width:10mm"><col style="width:15mm"><col style="width:24mm"><col style="width:9mm"><col style="width:9mm"></colgroup><tr><th>伝票番号</th><th>得意先・品名</th><th>納期</th><th></th><th>紙質</th><th>メーカー</th><th>品名</th><th>サイズ</th><th>切数</th><th>面付</th><th>実用数</th><th>予備</th><th>合計数</th><th>手配</th><th>発注</th><th>入荷</th></tr>' + rows.join('') + '</table>';
+}
+function 外注HTML(f) {
   var パーツ = [1, 2, 3, 4, 5];
   function row(n) { return n === '表紙' ? 0 : n; }
   function v(k, n) { var x = f[k + row(n)]; return (x == null) ? '' : String(x); }
@@ -233,9 +265,7 @@ function 描く(f) {
     + '</table>';
   h += '<div class="foot">ご不明な点は下記担当者までご連絡下さい。<br>トキワ印刷株式会社<br>〒432-8053<br>静岡県浜松市中央区法枝町115<br>TEL:  053-441-2784<br>FAX:  053-442-1265<br>mail:<br>担当: ' + esc(社員名(f['担当者コード'])) + '</div>';
   h = h.replace('<!--HERO-->', 見出し帯(f, 'gaichu', snap));
-  $('paper').innerHTML = h;
-  種別で整える(f, snap);
-  QRを描く(); 確認を出す(f);
+  return { h: h, snap: snap };
 }
 
 // ---- 製造指示書＝社内の作業伝票（211110 の紙と同じ並び）。SEIZO-1
@@ -337,7 +367,7 @@ function 更新後か(f, 記録, 履歴) {
 // SEIZO-7: サインインなしの確認（中継の 指示書_確認。返るのは最新かどうかと回数・日時だけ）
 function 中継URL() { try { if (window.FM && FM.中継) return FM.中継; } catch (e) {} return (document.querySelector('script[src*="fm-bridge"]') && window.FM_RELAY_URL) || 'https://script.google.com/macros/s/AKfycby3DCpR4kCCQMBZ0a8sdsBArM1z_J3JJKcIMYNOHLlhzB1LNrYPqw_NM-dxo_JirSyK4g/exec'; }
 function 公開確認(no, id) {
-  return fetch(中継URL(), { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify({ action: '指示書_確認', 伝票番号: no, 記録id: id || 'latest', kind: 種類 }), redirect: 'follow' })
+  return fetch(中継URL(), { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify({ action: '指示書_確認', 伝票番号: no, 記録id: id || 'latest', kind: 記録の種類() }), redirect: 'follow' })
     .then(function (r) { return r.json(); }).then(function (j) { if (!j || !j.ok) throw new Error((j && j.error) || '確認できませんでした'); return j.data || {}; });
 }
 function 確認画面(no, d) {
@@ -363,7 +393,7 @@ function 確認画面(no, d) {
     var note = document.createElement('div'); note.style.cssText = 'font-size:12px;color:#555;margin-top:8px'; note.textContent = signed ? '' : '確認だけならログインは要りません。出力するときだけログインしてください。'; box.appendChild(note);
   }
 }
-function 確認URL(no, rec) { var u = location.origin + location.pathname; return u + '?no=' + encodeURIComponent(no) + '&type=' + 種類 + '&check=' + encodeURIComponent(rec && rec.id ? rec.id : 'latest'); }
+function 確認URL(no, rec) { var u = location.origin + location.pathname; return u + '?no=' + encodeURIComponent(no) + '&type=' + 記録の種類() + '&check=' + encodeURIComponent(rec && rec.id ? rec.id : 'latest'); }
 function QRを描く() {
   if (typeof QRCode === 'undefined') return;
   Array.prototype.forEach.call(document.querySelectorAll('.qr[data-url]'), function (el) { if (el.getAttribute('data-done')) return; el.setAttribute('data-done', '1'); try { new QRCode(el, { text: el.getAttribute('data-url'), width: 128, height: 128, correctLevel: QRCode.CorrectLevel.M }); } catch (e) {} });
@@ -387,8 +417,8 @@ function 本体DBを読む() {
 function 出力記録を読む(no) {
   return 本体DBを読む().then(function (db) {
     var out = [];
-    ((db && db.sagyoPrints) || []).forEach(function (r) { if (r && String(r.fmNo) === String(no) && (r.kind || 'seizo') === 種類) out.push(r); });
-    try { (JSON.parse(localStorage.getItem('fm_sagyo_pending') || '[]')).forEach(function (r) { if (r && String(r.fmNo) === String(no) && (r.kind || 'seizo') === 種類 && !out.some(function (x) { return x.id === r.id; })) out.push(r); }); } catch (e) {}
+    ((db && db.sagyoPrints) || []).forEach(function (r) { if (r && String(r.fmNo) === String(no) && (r.kind || 'seizo') === 記録の種類()) out.push(r); });
+    try { (JSON.parse(localStorage.getItem('fm_sagyo_pending') || '[]')).forEach(function (r) { if (r && String(r.fmNo) === String(no) && (r.kind || 'seizo') === 記録の種類() && !out.some(function (x) { return x.id === r.id; })) out.push(r); }); } catch (e) {}
     out.sort(function (a, b) { return String(a.at || '').localeCompare(String(b.at || '')); });
     return out;
   });
@@ -554,13 +584,15 @@ function 束を描く() {
   if (!束) return;
   var parts = 束.map(function (c) { 前回伝票 = null; 前回伝票の番号 = ''; 記録一覧 = c.記録一覧; 前回の記録 = c.前回の記録; 外注行 = c.外注行; 手配 = c.手配 || {}; 履歴行 = c.履歴行 || []; var h = 製造HTML(c.f); c.snap = 今の写し;
     return '<div class="sheet">' + テスト帯() + h + '</div>' + (c.記録一覧.length ? '<div class="sheet back">' + 履歴HTML(c.f, c.記録一覧, c.snap) + '</div>' : ''); });
-  $('paper').className = 'seizo'; $('paper').innerHTML = parts.join('');
+  var 紙 = (種類 === 'set' || 種類 === 'kami') ? 紙手配HTML(束.map(function (c) { return { f: c.f, 手配: c.手配 || {} }; })) : '';
+  var 外 = 種類 === 'set' ? 束.map(function (c) { if (!(c.外注行 || []).length) return ''; 前回伝票 = null; 前回伝票の番号 = ''; 記録一覧 = []; 前回の記録 = null; 外注行 = c.外注行; 手配 = c.手配 || {}; var g = 外注HTML(c.f); return '<div class="sheet gaichu-in">' + テスト帯() + g.h + '</div>'; }).join('') : '';
+  $('paper').className = 'seizo'; $('paper').innerHTML = (種類 === 'kami' ? '' : parts.join('')) + 外 + (紙 ? '<div class="sheet">' + テスト帯() + 紙 + '</div>' : '');
   QRを描く();
 }
 function 複数を出す(nos) {
   nos = (nos || []).map(function (x) { return String(x || '').trim(); }).filter(Boolean);
   if (!nos.length) return;
-  種類を変える('seizo'); 束 = []; 直近 = null;
+  if (種類 !== 'set' && 種類 !== 'kami') 種類を変える('seizo'); 束 = []; 直近 = null;
   $('st').textContent = '読んでいます… 0 / ' + nos.length;
   var t0 = Date.now(), 失敗 = [];
   return マスタを用意().then(function () {
@@ -640,8 +672,11 @@ function 指示書を保管(no, 種, n) {
 }
 function 記録して印刷() {
   if (テスト) { window.print(); return; }
-  if (束 && 種類 === 'seizo') { 束を記録して印刷(); return; }
+  if (種類 === 'kami') { window.print(); return; }   // 紙手配リストは記録なし
+  if (束 && (種類 === 'seizo' || 種類 === 'set')) { 束を記録して印刷(); return; }
   if (種類 === 'gaichu') { 外注を記録して印刷(); return; }
+  if (種類 === 'set' && 直近 && 外注行.length) { try { var _no = String(直近['伝票番号'] || ''), _who = ''; try { _who = FM.名乗っている() || ''; } catch (e) {}   // セット: 外注指示書の出力も記録（製造は下でいつもどおり）
+      var _gn = (記録一覧.filter(function (r) { return (r.kind || 'seizo') === 'gaichu'; }).length) + 1; FM.呼ぶ('指示書_記録', [{ id: 'SGP' + Date.now() + 'g', 伝票番号: _no, n: _gn, at: new Date().toISOString(), by: _who, pc: 端末名(true), comment: '3 点セット', kind: 'gaichu' }]).catch(function () {}); } catch (e) {} }
   if (!直近 || !今の写し) { window.print(); return; }
   var no = String(直近['伝票番号'] || ''); if (!no) { window.print(); return; }
   var chg = 変更点(前回の記録 && 前回の記録.snap, 今の写し);
@@ -658,7 +693,7 @@ function 記録して印刷() {
   try { FM.呼ぶ('指示書_記録', [{ id: rec.id, 伝票番号: rec.fmNo, n: rec.n, at: rec.at, by: rec.by, pc: rec.pc, comment: rec.comment, kind: 'seizo' }]).catch(function () {}); } catch (e) {}   // SEIZO-7: QR 確認用に中継にも
   記録一覧 = 記録一覧.concat([rec]); 前回の記録 = 記録一覧[記録一覧.length - 2] || null;
   指示書を保管(no, 'seizo', rec.n);   // DRIVE-P1
-  製造を描く(直近);   // 帯に 第N回 と コメントを出してから印刷（赤字は前回比のまま）
+  描く(直近);   // 帯に 第N回 と コメントを出してから印刷（赤字は前回比のまま）。セットのときは 3 点とも
   前回の記録 = rec;    // 次の出力は今回との比較になる
   $('st').textContent = '第' + rec.n + '回として記録しました' + (rec.comment ? '（' + rec.comment.slice(0, 30) + '）' : '');
   setTimeout(function () { window.print(); }, 150);
@@ -694,9 +729,9 @@ function 出す() {
     return 前回伝票を読む(j.fields).then(function () { return [j]; });   // SAGYO-COLOR-1: リピート元の伝票（青の比較用）
   }).then(function (rs3) {
     var j = rs3[0];
-    if (種類 !== 'seizo') $('paper').className = '';
+    if (種類 === 'gaichu') $('paper').className = '';
     描く(j.fields);
-    document.title = (種類 === 'seizo' ? '【製造指示書】' : '【外注指示書】') + no + '_' + esc(得意先名(j.fields['得意先コード'])) + '_' + esc(j.fields['製品名'] || '');
+    document.title = ({ seizo: '【製造指示書】', gaichu: '【外注指示書】', kami: '【紙手配リスト】', set: '【指示書3点セット】' }[種類]) + no + '_' + esc(得意先名(j.fields['得意先コード'])) + '_' + esc(j.fields['製品名'] || '');
     $('st').textContent = '出しました（' + ((Date.now() - t0) / 1000).toFixed(1) + '秒）';
     try { history.replaceState(null, '', '?no=' + encodeURIComponent(no)); } catch (e) {}
   }).catch(function (e) { $('st').textContent = String(e.message || e); });
@@ -710,7 +745,7 @@ function 出す() {
   $('ps').onclick = function () { if (!束) return; 分けて = true; 記録して印刷(); };
   setInterval(function () { $('ps').style.display = (束 && 束.length > 1) ? '' : 'none'; }, 800);
   $('no').addEventListener('keydown', function (e) { if (e.key === 'Enter') 出す(); });
-  var q = new URLSearchParams(location.search); if (q.get('type') === 'seizo') 種類を変える('seizo');
+  var q = new URLSearchParams(location.search); if (q.get('type') === 'seizo' || q.get('type') === 'kami' || q.get('type') === 'set') 種類を変える(q.get('type'));
   if (q.get('test') === '1') テスト = true;
   if (q.get('check')) { 確認id = String(q.get('check')); 種類を変える(q.get('type') === 'gaichu' ? 'gaichu' : 'seizo'); document.body.classList.add('checkonly');
     var c0 = $('chk'); if (c0) { c0.className = ''; c0.style.display = 'flex'; c0.innerHTML = '<div>確認しています…</div>'; }
