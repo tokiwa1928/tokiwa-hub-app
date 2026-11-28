@@ -20175,26 +20175,49 @@ function _renderProjMilestonesMini_(p){
 // 工程＋マイルストーンを1本化した縦リスト（左=工程/節目・右=日付。工程はクリックで進行）
 function _projStageList_(r, oi){
   r.steps=r.steps||{}; r.stepDates=r.stepDates||{};
-  var ICON={'版下':'📐','校了':'🆗','ミシン出し':'🪡','色合わせ':'🎨','印刷':'🖨','加工':'✂','納品':'🚚'};
+  var ICON={'版下':'📐','校了':'🆗','ミシン出し':'🪡','色合わせ':'🎨','印刷':'🖨','加工':'✂','納品':'🚚','検品':'🔍','ラベル':'🏷','梱包':'📦','納品書':'🧾','請求':'💴','消込':'✅'};
   var rows=[];
   var od=(r.orderDate||(r.createdAt?String(r.createdAt).slice(0,10):''))||'';
   rows.push({mark:'✓',icon:'📝',name:'受注',right:od||'—',state:od?'done':'todo'});
+  var _ox={}, _oxDone=false; try{ _ox=_projOrderRows_(r); }catch(e){ _ox={}; }   // PROC-ORD-1: 用紙仕入・部分外注・外注の受け入れ を工程に並べる
   (typeof _procStepsFor_==='function'?_procStepsFor_(r):['版下','校了','印刷','加工','納品']).forEach(function(step){
+    if(step==='印刷') (_ox.pre||[]).forEach(function(x){ rows.push(x); });
+    if(!_oxDone && /^(検品|ラベル|梱包|納品書|納品)$/.test(step)){ _oxDone=true; (_ox.post||[]).forEach(function(x){ rows.push(x); }); }   // 外注は加工のあと（検品・梱包の前）
     var v=r.steps[step]||'─';
     var done=v==='完了'||v==='OK'||v==='納品済'||v==='発送済';
     var active=v&&v!=='─'&&v!=='未着手'&&!done;
     var dt=r.stepDates[step]||((step==='納品'&&r.deliveredAt)?String(r.deliveredAt).slice(0,10):'');
     var right=done?(dt||'完了'):(active?(/^(完了|OK|─|未着手)$/.test(v)?'進行中':v):'—');
-    rows.push({mark:done?'✓':active?'▶':'・',icon:ICON[step],name:step,right:right,state:done?'done':active?'cur':'todo',click:"editProjStep("+oi+",'"+step+"')"});
+    rows.push({mark:done?'✓':active?'▶':'・',icon:ICON[step]||'',name:step,right:right,state:done?'done':active?'cur':'todo',click:"editProjStep("+oi+",'"+step+"')"});
   });
   return '<table style="width:100%;min-width:188px;border-collapse:collapse;font-size:10.5px">'+rows.map(function(m){
-    var col=m.state==='done'?'#15803d':m.state==='cur'?'#b45309':'#94a3b8';
-    var dcol=/\d/.test(m.right)?'#334155':(m.state==='cur'?'#b45309':'#cbd5e1');
-    var clk=m.click?(' onclick="event.stopPropagation();'+m.click+'" title="クリックで次の状態へ" style="cursor:pointer"'):'';
+    var col=m.state==='done'?'#15803d':m.state==='warn'?'#b91c1c':m.state==='cur'?'#b45309':'#94a3b8';
+    var dcol=m.state==='warn'?'#b91c1c':/\d/.test(m.right)?'#334155':(m.state==='cur'?'#b45309':'#cbd5e1');
+    var clk=m.click?(' onclick="event.stopPropagation();'+m.click+'" title="'+(m.tip||'クリックで次の状態へ')+'" style="cursor:pointer'+(m.ord?';background:#f8fafc':'')+'"'):'';
     return '<tr'+clk+'>'
       +'<td style="padding:2px 5px;white-space:nowrap;color:'+col+';font-weight:'+(m.state==='todo'?'400':'700')+';border:1px solid #e0ddd6">'+m.mark+' '+m.icon+' '+m.name+'</td>'
       +'<td style="padding:2px 5px;text-align:right;white-space:nowrap;color:'+dcol+';font-weight:'+(/\d/.test(m.right)?'600':'400')+';border:1px solid #e0ddd6">'+m.right+'</td></tr>';
   }).join('')+'</table>';
+}
+// PROC-ORD-1（11/29 本多さん「工程管理表で 仕入・部分外注・部分外注受け入れ とか工程がわかるように」）:
+//   仕入発注・外注発注（受注登録の手配から自動でできる）の状態を、案件の工程の中に並べる。用紙仕入は印刷の前、外注（出し→受け入れ）は納品の前。
+//   未発注は赤、発注済で届いていないものは橙（入荷待ち・受入待ち）、届いたら緑と日付。押すと仕入発注／外注発注の画面へ
+function _projOrderRows_(r){
+  var no=String((r.fm&&r.fm['fm-denpyo'])||'').toLowerCase(), pid=r.id, mine=function(x){ return x && (x.projectId===pid || (x.juchuNo && (String(x.juchuNo).toLowerCase()===no || String(x.juchuNo).toLowerCase()===String(pid).toLowerCase()))); };
+  var d=function(v){ return v?String(v).slice(5,10).replace('-','/'):''; }, pre=[], post=[];
+  var pur=(DB.purchaseOrders||[]).filter(mine);
+  if(pur.length){ var a=pur.filter(function(o){ return _poSt_(o)==='planned'; }).length, b=pur.filter(function(o){ return _poSt_(o)==='ordered'; }).length, last='';
+    pur.forEach(function(o){ var t=o.receivedAt||''; if(t>last) last=t; });
+    var od=''; pur.forEach(function(o){ if(_poSt_(o)==='ordered' && (o.orderDate||'')>od) od=o.orderDate||''; });
+    pre.push({ ord:1, mark:a?'！':b?'▶':'✓', icon:'📦', name:'用紙仕入'+(pur.length>1?' '+pur.length:''), right:a?('未発注'+(pur.length>1?' '+a:'')):b?('入荷待ち'+(od?' '+d(od)+'発注':'')):('入荷 '+(d(last)||'済')), state:a?'warn':b?'cur':'done', click:"_navAdmin_('purchases')", tip:'仕入発注の画面を開きます（'+pur.map(function(o){ return (o.vendor||'')+' '+(o.item||''); }).join('／').slice(0,80)+'）' }); }
+  var out=(DB.outsourceOrders||[]).filter(mine);
+  if(out.length){ var st=function(o){ try{ return _outSt_(o); }catch(e){ return String(o.status||''); } }, isIn=function(o){ var s=st(o); return s==='done'||s==='received'||s==='delivered'||!!o.receivedAt; }, isPl=function(o){ return st(o)==='planned'; };
+    var full=out.some(function(o){ return o.gaichuKind==='完全外注'; }), nm=full?'外注':'部分外注', pl=out.filter(isPl).length, inn=out.filter(isIn).length, wait=out.length-pl-inn, od2='', rc='';
+    out.forEach(function(o){ if((o.orderDate||'')>od2) od2=o.orderDate||''; if((o.receivedAt||'')>rc) rc=o.receivedAt||''; });
+    var tip='外注発注の画面を開きます（'+out.map(function(o){ return (o.vendor||'')+' '+(o.item||''); }).join('／').slice(0,80)+'）';
+    post.push({ ord:1, mark:pl?'！':'✓', icon:'🤝', name:nm+'（出し）'+(out.length>1?' '+out.length:''), right:pl?('未発注'+(out.length>1?' '+pl:'')):('発注 '+(d(od2)||'済')), state:pl?'warn':'done', click:"_navAdmin_('outsource')", tip:tip });
+    post.push({ ord:1, mark:(!pl&&!wait)?'✓':wait?'▶':'・', icon:'📥', name:nm+' 受け入れ', right:(!pl&&!wait)?('受入 '+(d(rc)||'済')):wait?('受入待ち'+(out.length>1?' '+wait:'')):'—', state:(!pl&&!wait)?'done':wait?'cur':'todo', click:"_navAdmin_('outsource')", tip:tip }); }
+  return { pre:pre, post:post };
 }
 // ステータスの開始日（その状態になった日）と経過日数。未記録は更新日/受注日で補完し記録（自動保存）
 function _projStatusMeta_(r){
