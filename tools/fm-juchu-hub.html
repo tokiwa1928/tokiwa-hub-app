@@ -2027,6 +2027,7 @@ html body :is(div,section,article,aside,form,fieldset,details):is(:has(> table),
       </select></div>
     <div><label>仕様未確定</label><label style="display:inline-flex;align-items:center;gap:4px;font-weight:400;cursor:pointer"><input type="checkbox" id="ff-mitei" title="用紙・印刷色・数量などが決まっていない伝票だけ"> 未確定だけ</label></div>
     <div><label>製造指示書</label><label style="display:inline-flex;align-items:center;gap:4px;font-weight:400;cursor:pointer"><input type="checkbox" id="ff-seizo" title="受注のうち、製造指示書をまだ出していないもの＋出したあとに直っているもの（更新後未出力）"> 未出力だけ</label></div>
+    <div><label>納品日・金額</label><label style="display:inline-flex;align-items:center;gap:4px;font-weight:400;cursor:pointer"><input type="checkbox" id="ff-wait" title="受注のうち、納品日か売価金額がまだ入っていない伝票だけ（入力待ち）"> 入力待ちだけ</label></div>
     <div><label>期間（起票日）</label>
       <select id="ff-days">
         <option value="90">直近3か月</option>
@@ -4005,6 +4006,33 @@ html body :is(div,section,article,aside,form,fieldset,details):is(:has(> table),
   var 索引 = null;            // { 列:[…], 行:[[…]], 作った }
   var 索引位置 = {};          // 列名 → 添字
   var 索引日 = null;          // 行ごとの起票日 yyyymmdd（期間で絞る用）
+  // WAIT-1 / PRICE-CHK-1（11/29 本多さん「納期と金額が入っていないものは入力待ちと分かるように。上に帯で出すのはスクロールになるので嫌。
+  //   金額が前回と同じなら『同じでいいか』を確認するチェックを。前回の金額変更はいつで何 % 上がったかも」）:
+  //   題（受注入力）の横に小さな札で出す（高さは増えない）。単価の履歴は索引（同じ得意先・同じ品名）から 売価金額÷数量 で出す
+  function 札の単価履歴() { try { if (!索引 || !索引.行) return null; var P = 索引位置, cd = String(($('f-custcd') || {}).value || '').trim(), nm = String(($('f-item') || {}).value || ''); if (!cd || !nm.trim()) return null;
+      var key = function (s) { s = String(s || ''); try { s = s.normalize('NFKC'); } catch (e) {} return s.replace(/\d+/g, '#').replace(/[\s　]/g, '').toLowerCase(); }, k0 = key(nm), 自 = String((現在 && 現在.fields && 現在.fields['伝票番号']) || ''), out = [];
+      for (var i = 0; i < 索引.行.length; i++) { var r = 索引.行[i]; if (String(r[P['得意先コード']]) !== cd) continue; if (key(r[P['製品名']]) !== k0) continue; if (String(r[P['伝票番号']] || '') === 自) continue; var kb = String(r[P['案件区分']] || ''); if (kb && kb !== '受注') continue;
+        var amt = Number(r[P['売価金額']]) || 0, q = Number(r[P['ロット契約単位']]) || 0; if (!(amt > 0) || !(q > 0)) continue; out.push({ no: String(r[P['伝票番号']] || ''), d: 索引日 ? 索引日[i] : 0, u: Math.round(amt / q * 100) / 100 }); }
+      out.sort(function (a, b) { return b.d - a.d; }); return out; } catch (e) { return null; } }
+  function 札の日(d) { d = String(d || ''); return d.length === 8 ? d.slice(0, 4) + '/' + d.slice(4, 6) : ''; }
+  function 待ちの札() { try { var ttl = document.querySelector('.hdrow .ttl'); if (!ttl) return; var box = $('wait-chips');
+      if (!box) { box = document.createElement('span'); box.id = 'wait-chips'; box.style.cssText = 'display:inline-flex;gap:6px;margin-left:10px;vertical-align:middle;flex-wrap:wrap;align-items:center;font-size:12px'; ttl.parentNode.insertBefore(box, ttl.nextSibling); }
+      var f = 現在 && 現在.fields, no = f ? String(f['伝票番号'] || f['見積番号'] || '') : ''; if (!no) { if (box.innerHTML) box.innerHTML = ''; return; }
+      var chip = function (txt, bg, fg, focus, tip) { return '<span title="' + String(tip || '').replace(/"/g, '&quot;') + '"' + (focus ? ' onclick="var e=document.getElementById(\'' + focus + '\'); if(e){ e.scrollIntoView({block:\'center\'}); e.focus(); }" style="cursor:pointer;' : ' style="') + 'padding:2px 8px;font-weight:800;white-space:nowrap;background:' + bg + ';color:' + fg + ';border:1px solid ' + fg + '">' + txt + '</span>'; };
+      var h = '', due = String(($('f-due') || {}).value || '') || String(($('d-done') || {}).value || ''), price = Number(($('f-price') || {}).value) || 0, amt = Number(String(($('t-amt') || {}).textContent || '').replace(/[^\d.]/g, '')) || 0, q = Number(($('f-lotunit') || {}).value) || 0;
+      if (!due) h += chip('⏳ 納期 入力待ち', '#fff7ed', '#c2410c', 'f-due', '納期・納品日がまだ入っていません。押すと納期の欄へ');
+      if (!price && !amt) h += chip('⏳ 金額 入力待ち', '#fff7ed', '#c2410c', 'f-price', '売価単価・売価金額がまだ入っていません。押すと単価の欄へ');
+      var cur = price || (amt && q ? Math.round(amt / q * 100) / 100 : 0), H = cur ? 札の単価履歴() : null;
+      if (cur && H && H.length) { var pv = H[0], same = Math.abs(pv.u - cur) < 0.005, okKey = 'fm_price_ok_' + no, ok = false; try { ok = localStorage.getItem(okKey) === String(cur); } catch (e) {}
+        // 最後に単価が変わったところ（新しい順に見て、ひとつ古い伝票と単価が違う最初の場所）
+        var seq = [{ u: cur, d: 0, no: no }].concat(H), chg = null; for (var i = 0; i + 1 < seq.length; i++) { if (Math.abs(seq[i].u - seq[i + 1].u) >= 0.005) { chg = { at: seq[i].d || 0, from: seq[i + 1].u, to: seq[i].u, n: i }; break; } }
+        var hist = chg ? ('最後の変更 ' + (chg.at ? 札の日(chg.at) : '今回') + '：¥' + chg.from.toLocaleString() + ' → ¥' + chg.to.toLocaleString() + '（' + (chg.to >= chg.from ? '+' : '') + (Math.round((chg.to - chg.from) / chg.from * 1000) / 10) + '%）') : ('過去 ' + H.length + ' 回ずっと ¥' + cur.toLocaleString() + '（' + 札の日(H[H.length - 1].d) + ' から）');
+        var tip = '同じ得意先・同じ品名の受注から、売価金額 ÷ 数量 で出した単価です。前回: ' + pv.no + '（' + 札の日(pv.d) + '）¥' + pv.u.toLocaleString() + '／' + hist;
+        if (same) h += '<label title="' + tip.replace(/"/g, '&quot;') + '" style="display:inline-flex;align-items:center;gap:4px;padding:2px 8px;font-weight:800;white-space:nowrap;cursor:pointer;background:' + (ok ? '#f0fdf4' : '#fef9c3') + ';color:' + (ok ? '#166534' : '#854d0e') + ';border:1px solid ' + (ok ? '#166534' : '#ca8a04') + '"><input type="checkbox" style="width:auto"' + (ok ? ' checked' : '') + ' onchange="try{ if(this.checked) localStorage.setItem(\'' + okKey + '\',\'' + cur + '\'); else localStorage.removeItem(\'' + okKey + '\'); }catch(e){}">' + (ok ? '✔ 単価は前回と同じで確認済' : '単価が前回と同じ ¥' + cur.toLocaleString() + ' → 同じでよい') + '</label>';
+        else h += chip('単価 ¥' + pv.u.toLocaleString() + ' → ¥' + cur.toLocaleString() + '（' + (cur >= pv.u ? '+' : '') + (Math.round((cur - pv.u) / pv.u * 1000) / 10) + '%）', '#eff6ff', '#1d4ed8', 'f-price', tip);
+        h += '<span title="' + tip.replace(/"/g, '&quot;') + '" style="color:#475569;white-space:nowrap">' + hist + '</span>'; }
+      if (box.getAttribute('data-h') !== h) { box.setAttribute('data-h', h); box.innerHTML = h; } } catch (e) {} }
+  try { setInterval(待ちの札, 1200); } catch (e) {}
   function 索引を開くDB() {
     return new Promise(function (res, rej) {
       if (!window.indexedDB) return rej(new Error('IndexedDB なし'));
@@ -4074,6 +4102,7 @@ html body :is(div,section,article,aside,form,fieldset,details):is(:has(> table),
     var user = $('ff-user').value.trim().toLowerCase(), tanto = $('ff-tanto').value.trim(), hinshu = $('ff-hinshu').value.trim().toLowerCase();
     var 未出力だけ = !!($('ff-seizo') && $('ff-seizo').checked);   // SEIZO-1
     var 未確定だけ = !!($('ff-mitei') && $('ff-mitei').checked);   // MITEI-1
+    var 待ちだけ = !!($('ff-wait') && $('ff-wait').checked);   // WAIT-1: 納品日か金額が空の受注
     var 結果で = ($('ff-result') || {}).value || '';   // KIN-1
     var d1 = 日を数に($('ff-d1').value), d2 = 日を数に($('ff-d2').value), n1 = 日を数に($('ff-n1').value), n2 = 日を数に($('ff-n2').value);
     // FMHUB-FIND-ALL: 何でも検索（空白区切りの語を全部含む）。得意先名で当てるためにマスタが要る
@@ -4094,7 +4123,7 @@ html body :is(div,section,article,aside,form,fieldset,details):is(:has(> table),
     if (all.length) 日数 = 0;   // 何でも検索は全期間
     if (d1 || d2) 日数 = 0;   // 日付を指定したら「期間」は使わない
     try { var 条件 = {}; ['ff-all', 'ff-kw', 'ff-cust', 'ff-user', 'ff-tanto', 'ff-hinshu', 'ff-d1', 'ff-d2', 'ff-n1', 'ff-n2', 'ff-stage', 'ff-days', 'ff-n'].forEach(function (id) { if ($(id)) 条件[id] = $(id).value; }); 条件.全件 = 全件モード; sessionStorage.setItem(_modeKey_('fm_find'), JSON.stringify(条件)); } catch (e) {}
-    if (!all.length && !kw && !cust && !段階 && !user && !tanto && !hinshu && !d1 && !d2 && !n1 && !n2 && !全件モード && !未出力だけ && !未確定だけ && !結果で && !フォーム条件) { $('ff-rows').style.display = 'none'; 索引の状態(); return true; }
+    if (!all.length && !kw && !cust && !段階 && !user && !tanto && !hinshu && !d1 && !d2 && !n1 && !n2 && !全件モード && !未出力だけ && !未確定だけ && !待ちだけ && !結果で && !フォーム条件) { $('ff-rows').style.display = 'none'; 索引の状態(); return true; }
     全件モード = false;
     var から = 0;
     if (日数 > 0) { var d = new Date(); d.setDate(d.getDate() - 日数); から = Number(d.getFullYear() + String(d.getMonth() + 1).padStart(2, '0') + String(d.getDate()).padStart(2, '0')); }
@@ -4111,6 +4140,7 @@ html body :is(div,section,article,aside,form,fieldset,details):is(:has(> table),
       if (未確定だけ) { var mi2 = 手配一覧[String(r[P['伝票番号']] || '')]; if (!(mi2 && mi2.未確定 && mi2.未確定.length)) continue; }
       if (結果で && 行の結果(r) !== 結果で) continue;   // KIN-1
       if (未出力だけ) { var kb = String(r[P['案件区分']] || ''); if (kb && kb !== '受注') continue; if (製造指示書状態(r[P['伝票番号']]) && !製造指示書が古い(r[P['伝票番号']], r[P['修正日']])) continue; }
+      if (待ちだけ) { var kbw = String(r[P['案件区分']] || ''); if (kbw && kbw !== '受注') continue; if (String(r[P['納品日']] || '').trim() && (Number(r[P['売価金額']]) || 0) > 0) continue; }
       if (user && String(r[P['ユーザー名']]).toLowerCase().indexOf(user) < 0) continue;
       if (tanto && String(r[P['担当者コード']]) !== tanto) continue;
       if (hinshu && String(r[P['品種']]).toLowerCase().indexOf(hinshu) < 0) continue;
@@ -4216,7 +4246,7 @@ html body :is(div,section,article,aside,form,fieldset,details):is(:has(> table),
     $(id).addEventListener('keydown', function (e) { if (e.key === 'Enter') 探す(); });
     $(id).addEventListener('input', 打ちながら);
   });
-  ['ff-stage', 'ff-days', 'ff-n', 'ff-d1', 'ff-d2', 'ff-n1', 'ff-n2', 'ff-seizo', 'ff-mitei', 'ff-result'].forEach(function (id) { if ($(id)) $(id).addEventListener('change', function () { 手元で探す(false); }); });
+  ['ff-stage', 'ff-days', 'ff-n', 'ff-d1', 'ff-d2', 'ff-n1', 'ff-n2', 'ff-seizo', 'ff-mitei', 'ff-wait', 'ff-result'].forEach(function (id) { if ($(id)) $(id).addEventListener('change', function () { 手元で探す(false); }); });
   探し.addEventListener('keydown', function (e) { if (e.key !== 'Enter') return; var t = e.target; if (!t || !(t.tagName === 'INPUT' || t.tagName === 'SELECT')) return; if (t.closest('#ff-rows')) return; e.preventDefault(); 探す(); });
   // -------------------------------------------------- FileMaker のボタンを本物の動きに（FMHUB-9）
   function 帯のボタン(文言) {
