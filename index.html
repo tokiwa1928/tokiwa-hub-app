@@ -56724,10 +56724,10 @@ function _inqToHaisoAuto_(id){
   _haisoAdd_({ class:cls, name:co, addr:addr, date:_inqDue_(inq), memo:'問い合わせ: '+subj+(inq.from_name&&inq.from_name!==co?'（'+inq.from_name+' 様）':'') });
   _inqNote_(inq, '🚚 配送カレンダーに'+cls+'の予定を足す画面を開きました', 'haiso');
 }
-async function _inqAttachToExisting_(id){
+async function _inqAttachToExisting_(id, noGiven){
   var inq=(DB.inquiries||[]).find(function(x){ return x && x.id===id; }); if(!inq) return;
   if(!(window.FM && typeof FM.名乗っている==='function' && FM.名乗っている())){ alert('FileMaker につながっていません。受注入力の画面を一度開いてログインしてから、もう一度押してください'); return; }
-  var no=String(prompt('この問い合わせを付ける伝票番号を入れてください（例: a109613）', inq.linked_fm_no||'')||'').trim(); if(!no) return;
+  var no=noGiven?String(noGiven).trim():String(prompt('この問い合わせを付ける伝票番号を入れてください（例: a109613）', inq.linked_fm_no||'')||'').trim(); if(!no) return;
   if(!/^[a-zA-Z]\d{5,}(-[A-Za-z0-9]+)?$/.test(no)){ alert('伝票番号の形が違います（例: a109613）'); return; }
   var atts=(typeof _inqAttachLite_==='function')?_inqAttachLite_(inq):[]; var ok=0, ng=[];
   if(typeof _toastMsg==='function') _toastMsg('📎 '+no+' に付けています…（添付 '+atts.length+' 件）');
@@ -56752,6 +56752,7 @@ window._inqOrderCreated_=function(id, info){
     var _pq={ bin:'見積受領', linked_fm_no:info.no, flow:_fq, status:(inq.status==='new'?'progress':inq.status) }; Object.keys(_pq).forEach(function(k){ inq[k]=_pq[k]; });
     if(!inq.timeline) inq.timeline=[]; inq.timeline.push({ at:now, by:who, type:'link', text:'📎 届いた見積書を '+info.no+' に入れました' });
     try{ saveDB(); }catch(e){} try{ callCloudAPI('updateCommunication',{},{ id:inq.id, patch:_pq }); }catch(e){} try{ renderInquiryList(); }catch(e){} try{ _todoRefresh_(); }catch(e){} return; }
+  try{ setTimeout(function(){ window._inqParkedCheck_({ no:info.no, cust:info.cust||inq.from_company||'', item:info.item||'' }); }, 1500); }catch(e){}   // PARK-1
   var patch={ bin:(受注?'受注':info.kind==='予算見積'?'予算見積':'見積'), bin_by:who, bin_at:now, linked_fm_no:info.no };
   if(受注){ patch.linked_project_id=inq.linked_project_id&&!/^→/.test(inq.linked_project_id)?inq.linked_project_id:info.no; patch.outcome='ordered'; patch.outcomeAt=now; patch.outcomeBy=who; patch.status='progress'; }   // TODO-1: 伝票ができても完了にしない（問い合わせ管理 に戻って返信 → 完了）
   else { patch.linked_quote_id=info.no; if(inq.status==='new') patch.status='progress'; }
@@ -57214,7 +57215,8 @@ function _todoBtn_(q){
   var noMail=!(q.from_email||q.email) && q.source_type==='phone';
   if(F.attach){   // QRECV-1: 届いた見積書 = ① 該当の案件に入れる → ② 必要なら返信／不要なら完了
     var jn=String(q.linked_fm_no||(fl&&fl.madeNo)||'');
-    if(st===''||st==='working') return b('📎 該当の案件に入れる', "_inqAttachToExisting_('"+id+"')", '見積書（添付）を、該当の案件の伝票に入れます。入れると次へ進みます')+' '+b('✓ もう入れた', "_inqFlowSet_('"+id+"','approved')", 'すでに案件に入れてあるとき', 1);
+    if(st==='parked'){ var sg=null; try{ sg=_parkSuggest_(q); }catch(e){} return (sg?'<div style="font-size:11.5px;font-weight:800;color:#b45309;background:#fffbeb;border:1px solid #fcd34d;padding:2px 6px;margin-bottom:3px">合いそうな案件: '+_inqEsc_(sg.no)+'　'+_inqEsc_(sg.cust)+' '+_inqEsc_(String(sg.item).slice(0,24))+'</div>'+b('📎 '+_inqEsc_(sg.no)+' に入れる', "_inqAttachToExisting_('"+id+"','"+_inqEsc_(sg.no)+"')", '確かめてから押してください')+' ':'')+b('📎 伝票を選んで入れる', "_inqAttachToExisting_('"+id+"')", '案件ができたら、伝票番号を入れて見積書を付けます', sg?1:0)+' '+b('預かりをやめる', "_inqFlowSet_('"+id+"','')", '未着手に戻します', 1); }
+    if(st===''||st==='working') return b('📎 該当の案件に入れる', "_inqAttachToExisting_('"+id+"')", '見積書（添付）を、該当の案件の伝票に入れます。入れると次へ進みます')+' '+b('✓ もう入れた', "_inqFlowSet_('"+id+"','approved')", 'すでに案件に入れてあるとき', 1)+' '+b('🗂 まだ案件がない（預ける）', "_inqPark_('"+id+"')", '入れる案件がまだ無いとき。未完了の一覧から外して預かります。案件ができたら合いそうなものを知らせます', 1);
     if(st!=='done') return (jn?'<div style="font-size:11.5px;color:#166534;font-weight:800;margin-bottom:3px">✓ '+_inqEsc_(jn)+' に入れました</div>':'')+b('✍ 返信を書く', "_todoReply_('"+id+"');_inqFlowSet_('"+id+"','sent',{method:'mail',sentAt:new Date().toISOString()})", 'お礼や確認の返信が要るとき')+' '+b('✓ 返信なしで完了', "_inqFlowSet_('"+id+"','done')", '返信が要らないとき', 1);
     return ''; }
   if(st===''){ if(F.direct) return noMail?b('✓ 対応した', "_inqFlowSet_('"+id+"','done')", '電話などで対応したら完了にします'):b(F.make, F.makeJs(id)+";_inqFlowSet_('"+id+"','sent',{method:'mail',sentAt:new Date().toISOString()})", '返信の下書きを開きます。送ったら「送れたか確認」へ');
@@ -57238,16 +57240,17 @@ function renderTodoPage(){
   var now=Date.now(), lim=now-45*86400000, dlim=now-14*86400000;
   var tm=function(q){ var t=new Date(q.received_at||q.createdAt||0).getTime(); return isNaN(t)?0:t; };
   // TODO-3（11/28 本多さん「止まっているものは別のタブに。一番初めのタブは すべて・トキワ…と会社名で分けられるように」）
-  var Co=window._todoCo_||'', cntCo={}, th3=3; try{ th3=(_alertDays_().proof)||3; }catch(e){}
-  var isStuck=function(q){ if(_todoIsDone_(q)) return false; var t=_todoLastMove_(q), d=(now-t)/86400000; return !!t && d>=th3 && d<=120; };
+  var Co=window._todoCo_||'', cntCo={}, parkedN=0, th3=3; try{ th3=(_alertDays_().proof)||3; }catch(e){}
+  var isStuck=function(q){ if(_todoIsDone_(q)||(q.flow&&q.flow.step==='parked')) return false; var t=_todoLastMove_(q), d=(now-t)/86400000; return !!t && d>=th3 && d<=120; };
   var base=items.filter(function(q){ var done=_todoIsDone_(q); if(done){ var dt=new Date((q.flow&&q.flow.doneAt)||q.updatedAt||q.received_at||0).getTime(); return S==='done' && dt>=dlim; }
     if(!allP && tm(q)<lim && window._todoFocus_!==q.id) return false; if(mine && q.assignee!==me) return false;
+    var _pk=!!(q.flow&&q.flow.step==='parked'); if(_pk && !(Co && _inqRecipient_(q).label!==Co)) parkedN++; if(_pk!==(S==='__parked')) return false;   // PARK-1: 預かり中は「預かり中」タブだけに出す
     cntCo[_inqRecipient_(q).label]=(cntCo[_inqRecipient_(q).label]||0)+1; cntCo['']=(cntCo['']||0)+1;
     if(Co && _inqRecipient_(q).label!==Co) return false;
     if(kw && (String(q.subject||'')+' '+String(q.from_company||'')+' '+String(q.from_name||'')+' '+String(q.from_email||'')+' '+String(q.body||'').slice(0,400)+' '+_todoNo_(q)+' '+_todoCase_(q)).toLowerCase().indexOf(kw)<0) return false; return true; });
   var types=INQ_BINS.filter(function(b){ return b.k!=='控え'&&b.k!=='ジャンク'; });
   var cntT={}, cntS={}; base.forEach(function(q){ var b=_inqBin_(q), s=_todoStep_(q); if(!S||s===S||(S==='__todo'&&s==='')||(S==='__stuck'&&isStuck(q))) cntT[b]=(cntT[b]||0)+1; if(!T||b===T) cntS[s]=(cntS[s]||0)+1; });
-  var list=base.filter(function(q){ return (!T||_inqBin_(q)===T) && (S===''?true:S==='__stuck'?isStuck(q):_todoStep_(q)===S); });
+  var list=base.filter(function(q){ return (!T||_inqBin_(q)===T) && (S===''||S==='__parked'?true:S==='__stuck'?isStuck(q):_todoStep_(q)===S); });
   list.sort(function(a,b){ return S==='__stuck'?(_todoLastMove_(a)-_todoLastMove_(b)):(tm(b)-tm(a)); });
   var stuckN=base.filter(isStuck).length, proofStuck=[]; try{ proofStuck=_staleProofings_(); }catch(e){}
   var coCol=Co?((INQ_CO_COLORS.find(function(c){ return c.label===Co; })||{}).color||'#64748b'):'';   // TODO-6: 会社を選んだら、その会社の色を帯・表の見出しにも付ける
@@ -57264,6 +57267,7 @@ function renderTodoPage(){
     +tab('未着手', cntS['']||0, S==='__todo', "window._todoStepF_='__todo';renderTodoPage()")
     +INQ_FLOW_STEPS.map(function(x){ return tab(esc(x.label)+(x.k==='done'?'（14日）':''), x.k==='done'?null:(cntS[x.k]||0), S===x.k&&S!=='', "window._todoStepF_='"+x.k+"';renderTodoPage()"); }).filter(function(_, i){ return i>0; }).join('')
     +tab('⚠ 止まっている', stuckN+proofStuck.length, S==='__stuck', "window._todoStepF_='__stuck';renderTodoPage()", '#b91c1c')
+    +tab('🗂 預かり中', parkedN, S==='__parked', "window._todoStepF_='__parked';renderTodoPage()", '#64748b')
     +'<input placeholder="🔍 会社・件名・ID" value="'+esc(window._todoQ_||'')+'" style="min-width:180px;font:inherit;padding:5px 8px;margin-left:8px" onchange="window._todoQ_=this.value;renderTodoPage()">'
     +'<label style="font-size:12px"><input type="checkbox" style="width:auto" '+(mine?'checked':'')+' onchange="window._todoMine_=this.checked;renderTodoPage()"> 自分の担当だけ</label>'
     +'<label style="font-size:12px"><input type="checkbox" style="width:auto" '+(allP?'checked':'')+' onchange="window._todoAllPeriod_=this.checked;renderTodoPage()"> 45 日より前も</label>'
@@ -57295,7 +57299,7 @@ function renderTodoPage(){
     var td='padding:6px 8px;border:1px solid #e2e8f0;vertical-align:top;font-size:12.5px';
     var focus=window._todoFocus_===q.id;
     var stp=INQ_FLOW_STEPS[si<0?0:si]||INQ_FLOW_STEPS[0];
-    var _Fq=INQ_FLOW[bin]||{}; if(_Fq.attach) stp=Object.assign({}, stp, { say:(st===''||st==='working')?'届いた見積書です。まず案件に入れます':st==='sent'?'返信しました。届いたかの確認待ちです':st==='done'?'完了しました':'案件に入れました。返信は必要ですか？' });
+    var _Fq=INQ_FLOW[bin]||{}; if(_Fq.attach) stp=Object.assign({}, stp, { say:st==='parked'?'預かり中です。入れる案件ができるのを待っています':(st===''||st==='working')?'届いた見積書です。まず案件に入れます':st==='sent'?'返信しました。届いたかの確認待ちです':st==='done'?'完了しました':'案件に入れました。返信は必要ですか？' });
     var stepHtml='<div style="font-size:12.5px;font-weight:900;color:'+stp.c+';margin-bottom:4px">● '+esc(stp.say)+(st&&st!=='done'?' <a style="font-size:11px;font-weight:700;cursor:pointer;color:#64748b;text-decoration:underline" title="ひとつ前の状況に戻す" onclick="event.stopPropagation();_inqFlowBack_(\''+id+'\')">戻す</a>':'')+'</div>';
     return (thrHdr[q.id]||'')+'<tr data-todo="'+id+'" style="cursor:pointer;'+(thrIn[q.id]?'box-shadow:inset 6px 0 0 #06c755;':'')+'background:'+(focus?'#fef9c3':st==='done'?'#f8fafc':'#fff')+'" onclick="openInquiryDetail(\''+id+'\')" title="クリックで詳細（'+esc(src.detail)+'）">'
       +'<td style="'+td+'"><b>'+esc(_todoNo_(q))+'</b><br><span style="color:#64748b;font-size:11px">'+esc(_inqWhen_(q))+(st!=='done'&&days>=3?' <b style="color:#b91c1c">'+days+'日</b>':'')+'</span>'+(S==='__stuck'?'<br><b style="font-size:11px;color:#fff;background:#b91c1c;padding:1px 5px">動きなし '+Math.floor((now-_todoLastMove_(q))/86400000)+' 日</b>':'')+'<br><span style="font-size:10.5px;font-weight:800;color:#fff;background:'+rc.color+';padding:1px 5px">'+esc(rc.label)+'</span></td>'
@@ -57356,6 +57360,29 @@ function _todoStuck_(){ var esc=_inqEsc_, now=Date.now(), th=3; try{ th=(_alertD
     +(stuck.length?'　<span style="font-weight:700;font-size:12px;color:#7f1d1d">'+INQ_FLOW_STEPS.filter(function(x){ return byStep[x.k]; }).map(function(x){ return esc(x.label)+' '+byStep[x.k]; }).join('・')+'</span>':'')+'</summary>'
     +(proofs.length?'<div style="margin-top:4px;font-weight:900;color:#7f1d1d">🖍 校正で止まっている'+(proofs.length>8?'（多い順に 8 件。全部は校正BOX で）':'')+'</div>'+pr:'')
     +(stuck.length?'<div style="margin-top:6px;font-weight:900;color:#7f1d1d">📋 問い合わせ管理 で止まっている'+(stuck.length>6?'（多い順に 6 件）':'')+'</div>'+td:'')+'</details>'; }
+// PARK-1（11/29 本多さん「見積書は来ているが、まだ入れる案件がないと宙ぶらりんになる。預けておいて、受注案件ができたら該当の見積書があるか確かめて貼り付け、メールとつなげる。それまでは参考として」）
+//   預ける = 工程を parked に（未完了の一覧からは外れ、「🗂 預かり中」タブに入る）。新しい伝票ができたとき・案件管理に合いそうな案件が現れたときに、合うものを出して人が確かめて入れる
+function _inqPark_(id){ var q=(DB.inquiries||[]).find(function(x){ return x&&x.id===id; }); if(!q) return; var now=new Date().toISOString(), who=(currentAuth&&currentAuth.userName)||'';
+  var fl=Object.assign({}, q.flow||{}, { step:'parked', parkedAt:now, parkedBy:who }); fl.hist=(fl.hist||[]).concat([{ step:'parked', at:now, by:who }]).slice(-20);
+  _inqPatch_(q, { flow:fl, status:(q.status==='new'?'progress':q.status) }); try{ renderInquiryList(); }catch(e){} _todoRefresh_();
+  if(typeof _toastMsg==='function') _toastMsg('🗂 預かりました。案件ができたら「預かり中」タブに「合いそうな案件」が出ます'); }
+function _parkGrams_(t){ t=String(t==null?'':t); try{ t=t.normalize('NFKC'); }catch(e){} t=t.toLowerCase().replace(/株式会社|有限会社|御?見積書?|お世話|お願い|いたします|ください|送付|添付|ご査収|印刷|[\s　・,、。.\-ー「」()（）\/:：]/g,''); var g={}; for(var i=0;i+2<=t.length;i++) g[t.substr(i,2)]=1; return g; }
+function _parkScore_(q, cust, item){ var a=_parkGrams_([q.subject, String(q.body||'').slice(0,500), q.ai_triage&&q.ai_triage.scan, q.ai_triage&&q.ai_triage['case'], q.case_name, q.from_company].join(' ')), s=0;
+  Object.keys(_parkGrams_(item)).forEach(function(k){ if(a[k]) s+=2; }); Object.keys(_parkGrams_(cust)).forEach(function(k){ if(a[k]) s+=1; }); return s; }
+function _parkedList_(){ return (DB.inquiries||[]).filter(function(q){ return q && !q.isSpam && q.flow && q.flow.step==='parked'; }); }
+// 預かり中の 1 件に、案件管理の中で合いそうな案件（預けた日の前日以降にできたもの）
+function _parkSuggest_(q){ var t0=new Date((q.flow&&q.flow.parkedAt)||q.received_at||0).getTime()-86400000, best=null;
+  (DB.projects||[]).forEach(function(p){ if(!p||!p.id) return; var t=new Date(p.createdAt||p.orderDate||0).getTime(); if(t && t<t0) return; var sc=_parkScore_(q, p.cust||'', p.prod||p.item||p.ankenName||''); if(sc>=4 && (!best||sc>best.s)) best={ s:sc, no:String(p.fmNo||p.denpyoNo||p.no||p.id), cust:p.cust||'', item:p.prod||p.item||p.ankenName||'' }; });
+  return best; }
+// 新しい伝票ができたとき: 預かり中に合うものがあれば、確かめて入れる窓を出す
+window._inqParkedCheck_=function(info){ try{ if(!info||!info.no) return; var list=_parkedList_().map(function(q){ return { q:q, s:_parkScore_(q, info.cust||'', info.item||'') }; }).filter(function(o){ return o.s>=4; }).sort(function(a,b){ return b.s-a.s; }).slice(0,4);
+    if(!list.length) return; var esc=_inqEsc_, old=document.getElementById('park-ask'); if(old) old.remove(); var d=document.createElement('div'); d.id='park-ask'; d.style.cssText='position:fixed;inset:0;background:rgba(0,0,0,.45);z-index:99999;display:flex;align-items:center;justify-content:center;padding:12px';
+    d.innerHTML='<div style="background:#fff;width:min(640px,96vw);max-height:88vh;overflow:auto;padding:16px 18px;font-size:13px"><div style="font-size:16px;font-weight:900">🗂 預かり中の見積書が、この伝票に合いそうです</div>'
+      +'<div style="margin:4px 0 10px;color:#475569">伝票 <b>'+esc(info.no)+'</b>　'+esc(info.cust||'')+'　'+esc(info.item||'')+'</div>'
+      +list.map(function(o){ var q=o.q; return '<div style="border:1px solid #cbd5e1;padding:8px 10px;margin-bottom:6px"><b>'+esc(q.from_company||q.from_name||q.from_email||'')+'</b>　'+esc(String(q.subject||'').slice(0,50))+'<div style="font-size:11.5px;color:#64748b">'+esc(_inqWhen_(q))+'　'+esc(String((q.ai_triage&&q.ai_triage.scan)||_inqSummary_(q)).slice(0,90))+'</div>'
+          +'<div style="margin-top:6px;display:flex;gap:6px"><button class="btn" style="font-weight:900;background:#0f766e;color:#fff;border-color:#0f766e" onclick="document.getElementById(\'park-ask\').remove();_inqAttachToExisting_(\''+esc(q.id)+'\',\''+esc(info.no)+'\')">📎 この伝票に入れる</button><button class="btn" onclick="openInquiryDetail(\''+esc(q.id)+'\')">中身を見る</button></div></div>'; }).join('')
+      +'<div style="text-align:right;margin-top:8px"><button class="btn" onclick="document.getElementById(\'park-ask\').remove()">どれも違う・あとで</button></div></div>';
+    document.body.appendChild(d); }catch(e){ console.warn('[PARK-1]', e); } };
 // TODO-3: 「⚠ 止まっている」タブの上に出す、校正BOX で止まっている校正（用件のほうは下の表に日数の多い順で並ぶ）
 function _todoStuckProofs_(proofs, th, stuckN){ var esc=_inqEsc_; var chip=function(n){ return '<b style="color:#b91c1c;white-space:nowrap">'+n+' 日</b>'; };
   var head='<div style="margin-bottom:8px;padding:6px 10px;border:1.5px solid #fca5a5;background:#fef2f2;font-size:12.5px"><b style="color:#991b1b;font-size:13.5px">⚠ 止まっているもの（'+th+' 日以上動きなし）</b>　用件 '+stuckN+' 件（下の表・止まっている日数の多い順）・校正 '+proofs.length+' 件';
