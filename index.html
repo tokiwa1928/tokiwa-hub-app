@@ -56203,7 +56203,9 @@ function _inqKnownContacts_(){
   window._inqKnownCache_={ at:Date.now(), emails:emails, domains:domains }; return window._inqKnownCache_;
 }
 function _inqKnownContact_(inq){ var k=_inqKnownContacts_(); var e=String(inq.from_email||inq.email||'').toLowerCase(); if(!e) return false; return !!(k.emails[e]||k.domains[_inqDomain_(e)]); }
-function _inqBinRules_(){ DB.inqBinRules = DB.inqBinRules || { byEmail:{}, byDomain:{} }; if(!DB.inqBinRules.byEmail) DB.inqBinRules.byEmail={}; if(!DB.inqBinRules.byDomain) DB.inqBinRules.byDomain={}; if(!DB.inqBinRules.byFax) DB.inqBinRules.byFax={}; if(!DB.inqBinRules.byFaxCust) DB.inqBinRules.byFaxCust={}; return DB.inqBinRules; }
+function _inqBinRules_(){ DB.inqBinRules = DB.inqBinRules || { byEmail:{}, byDomain:{} }; if(!DB.inqBinRules.byEmail) DB.inqBinRules.byEmail={}; if(!DB.inqBinRules.byDomain) DB.inqBinRules.byDomain={}; if(!DB.inqBinRules.byFax) DB.inqBinRules.byFax={}; if(!DB.inqBinRules.byFaxCust) DB.inqBinRules.byFaxCust={}; if(!DB.inqBinRules.bySubject) DB.inqBinRules.bySubject={}; return DB.inqBinRules; }
+// SUBJ-RULE-1（11/29 本多さん「この件名は次からも同じ」）: 件名の決まり。Re: Fwd: と数字（日付・番号）の違いは同じ件名として扱う
+function _inqSubjKey_(v){ var t=String(v==null?'':v); try{ t=t.normalize('NFKC'); }catch(e){} t=t.replace(/^(\s*(re|fw|fwd|転送|返信)\s*[:：]\s*)+/i,'').replace(/\d+/g,'#').replace(/\s+/g,' ').trim().toLowerCase(); return t.length>=4?t.slice(0,80):''; }
 // ═══ BULK-SORT-1（本多さん 11/4「一旦全て振り分けて、今後もというのをたくさん作って流れを作る」）═══
 //   振り分け前のものを「送り元」（FAX の発信番号／メールのドメイン／差出人）ごとにまとめ、箱を選んで一度に振り分ける。
 //   選んだ箱は「今後も」の覚え（byFax / byDomain / byEmail）に入り、届いた瞬間から自動で入る。クラウドへは bulkUpdateCommunications で一度に送る
@@ -56367,7 +56369,8 @@ function _inqBinAuto_(inq){
   if(dom && _inqOwnDomains_()[dom]) return { bin:'その他', reason:'社内の差出人（'+dom+'）' };   // INQ-SLACK-2
   // INQ-OUTCOME: 受付・確認の通知（受け付けました／受注しました／自動送信）は「控え」。ただし要対応の文言があれば控えにしない
   if(!_inqImportant_(inq) && /受け付けました|受付けました|受付いたしました|受付致しました|受注しました|受注いたしました|ご注文ありがとう|注文を承り|自動送信|自動配信|発注確認|注文確認|受領しました|受領いたしました|登録完了|お申し?込みありがとう|配送手配|出荷しました|発送しました/.test(subj+' '+body.slice(0,400)) && !/お願い|下さい|ください|でしょうか|ますか|いただけ/.test(subj+' '+body.slice(0,200))) return { bin:'控え', reason:'受付・確認の通知（発注の記録として残す）' };
-  var rules=_inqBinRules_(); if(email&&rules.byEmail[email]) return { bin:rules.byEmail[email], reason:'前に同じ差出人をそう仕分けた' };
+  var rules=_inqBinRules_(); var _sk=_inqSubjKey_(inq.subject); if(_sk&&rules.bySubject[_sk]) return { bin:rules.bySubject[_sk], reason:'前に同じ件名をそう仕分けた' };
+  if(email&&rules.byEmail[email]) return { bin:rules.byEmail[email], reason:'前に同じ差出人をそう仕分けた' };
   if(dom&&rules.byDomain[dom]) return { bin:rules.byDomain[dom], reason:'前に同じ会社（ドメイン）をそう仕分けた' };
   var _at=inq.ai_triage; if(_at && _at.bin && src!=='manual') return { bin:_at.bin, reason:'AI'+(_at.reason?'：'+_at.reason:'') };   // AITRIAGE-1: サーバーの Gemini（1 通 1 回）の提案
   // AI-BIN-3: 通知・売り込みの見分け（AI が止まっていても大きく外さない）
@@ -56398,17 +56401,18 @@ function _inqSetBin_(id, bin, how){   // RULE-MENU-1: how = 'one'（この 1 通
   var inq=(DB.inquiries||[]).find(function(x){ return x.id===id; }); if(!inq) return;
   inq.bin=bin; inq.bin_by=(currentAuth&&currentAuth.userName)||''; inq.bin_at=new Date().toISOString();
   var m=_inqBinMeta_(bin); if(m.kind && !inq.kind) inq.kind=m.kind;
-  var moved=0, auto2=false; if(how==='sender'||how==='domain') moved=_inqRememberRule_(inq, bin, how);
+  var moved=0, auto2=false; if(how==='sender'||how==='domain'||how==='subject') moved=_inqRememberRule_(inq, bin, how);
   else if(_inqStreak_(inq, bin)>=2){ moved=_inqRememberRule_(inq, bin, 'sender'); auto2=true; }   // AITRIAGE-1: 2 回続けて同じ → この差出人は以後自動
   window._inqKnownCache_=null;
   if(typeof saveDB==='function') try{ saveDB(); }catch(e){}
   if(typeof callCloudAPI==='function') try{ callCloudAPI('updateCommunication',{},{ id:inq.id, patch:{ bin:bin, bin_by:inq.bin_by, bin_at:inq.bin_at, kind:inq.kind||'' } }); }catch(e){}
   try{ renderInquiryList(); }catch(e){}
   if(auto2 && typeof _toastMsg==='function'){ _toastMsg(m.icon+' '+m.label+' にしました。この差出人は 2 回続けて同じなので、今後は自動で '+m.label+' に入ります（注文・金額・納期などの言葉や添付があるときは承認待ちに出します）'+(moved?'・ほか '+moved+' 通も移しました':'')); } else
-  if(typeof _toastMsg==='function') _toastMsg(m.icon+' '+m.label+' にしました'+(how==='sender'?'（この差出人は今後も同じ'+(moved?'・ほか '+moved+' 通も移しました':'')+'）':how==='domain'?'（この会社は今後も同じ'+(moved?'・ほか '+moved+' 通も移しました':'')+'）':''));
+  if(typeof _toastMsg==='function') _toastMsg(m.icon+' '+m.label+' にしました'+(how==='subject'?'（この件名は今後も同じ'+(moved?'・ほか '+moved+' 通も移しました':'')+'）':how==='sender'?'（この差出人は今後も同じ'+(moved?'・ほか '+moved+' 通も移しました':'')+'）':how==='domain'?'（この会社は今後も同じ'+(moved?'・ほか '+moved+' 通も移しました':'')+'）':''));
 }
 // RULE-MENU-1: 覚えに入れ、同じ差出人／会社の（人が決めていない）メールもその場で判定し直す。戻り値＝影響した通数
 function _inqRememberRule_(inq, bin, how){
+  if(how==='subject'){ var sk=_inqSubjKey_(inq.subject); if(!sk) return 0; _inqBinRules_().bySubject[sk]=bin; var ns=0; (DB.inquiries||[]).forEach(function(q){ if(!q||q===inq||q.bin) return; if(_inqSubjKey_(q.subject)===sk){ delete q.bin_auto; delete q.bin_reason; ns++; } }); return ns; }
   var email=String(inq.from_email||inq.email||'').trim().toLowerCase(); var dom=_inqDomain_(email); if(!email) return 0;
   var r=_inqBinRules_(); if(how==='domain'){ if(!dom) return 0; r.byDomain[dom]=bin; } else { r.byEmail[email]=bin; }
   var n=0; (DB.inquiries||[]).forEach(function(q){ if(!q||q===inq||q.bin) return; var e2=String(q.from_email||q.email||'').trim().toLowerCase(); if(how==='domain' ? (_inqDomain_(e2)===dom) : (e2===email)){ delete q.bin_auto; delete q.bin_reason; n++; } });
@@ -57254,22 +57258,22 @@ function _todoBtn_(q){
 // PICK-1（11/29 本多さん「ドロップダウンは急いでいると選び間違える。選択が分かりやすいものに」）:
 //   種類は窓の中の大きなボタンで選ぶ。今の種類・選んだ種類が色で分かり、「決定」を押すまで変わらない。次からの振り分けも同じ窓のラジオボタンで選ぶ
 function _todoPickBin_(id){ var q=(DB.inquiries||[]).find(function(x){ return x&&x.id===id; }); if(!q) return; var esc=_inqEsc_, cur=_inqBin_(q), old=document.getElementById('todo-pick'); if(old) old.remove();
-  window._todoPick_={ id:id, bin:cur, how:'sender' };
+  window._todoPick_={ id:id, bin:cur, how:'one' };
   var d=document.createElement('div'); d.id='todo-pick'; d.style.cssText='position:fixed;inset:0;background:rgba(0,0,0,.45);z-index:99999;display:flex;align-items:center;justify-content:center;padding:12px';
   var who=q.from_company||q.from_name||q.from_email||'';
-  var radio=function(v, label){ return '<label style="display:flex;align-items:center;gap:8px;padding:8px 10px;border:1.5px solid #cbd5e1;cursor:pointer;font-size:13.5px;font-weight:700"><input type="radio" name="tp-how" value="'+v+'"'+(v==='sender'?' checked':'')+' style="width:18px;height:18px" onchange="window._todoPick_.how=this.value">'+label+'</label>'; };
+  var radio=function(v, label){ return '<label style="display:flex;align-items:center;gap:8px;padding:8px 10px;border:1.5px solid #cbd5e1;cursor:pointer;font-size:13.5px;font-weight:700"><input type="radio" name="tp-how" value="'+v+'"'+(v==='one'?' checked':'')+' style="width:18px;height:18px" onchange="window._todoPick_.how=this.value">'+label+'</label>'; };
   d.innerHTML='<div style="background:#fff;width:min(760px,96vw);max-height:92vh;overflow:auto;padding:16px 18px;font-size:13px">'
     +'<div style="font-size:16px;font-weight:900">種類を選ぶ</div><div style="color:#475569;margin:2px 0 10px">'+esc(who)+'　'+esc(String(q.subject||'').slice(0,60))+'</div>'
     +'<div id="tp-grid" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(170px,1fr));gap:8px"></div>'
-    +'<div style="margin-top:14px;font-weight:900">次からの振り分け</div><div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:6px;margin-top:4px">'
-    +radio('sender','この差出人は次からも同じ'+(q.from_email?'<span style="font-weight:400;font-size:11px;color:#64748b">　'+esc(q.from_email)+'</span>':''))+radio('domain','この会社は次からも同じ')+radio('one','今回だけ')+'</div>'
+    +'<div style="margin-top:14px;font-weight:900">次からの振り分け</div><div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:6px;margin-top:4px">'
+    +radio('one','今回だけ')+radio('sender','この差出人は次からも同じ'+(q.from_email?'<span style="font-weight:400;font-size:11px;color:#64748b">　'+esc(q.from_email)+'</span>':''))+radio('subject','この件名は次からも同じ'+(_inqSubjKey_(q.subject)?'':'<span style="font-weight:400;font-size:11px;color:#b91c1c">　件名が短すぎて覚えられません</span>'))+radio('domain','この会社は次からも同じ')+'</div>'
     +'<div style="display:flex;gap:8px;justify-content:flex-end;align-items:center;margin-top:14px"><span id="tp-msg" style="margin-right:auto;font-size:13px;font-weight:800"></span><button type="button" style="font:inherit;cursor:pointer;padding:8px 18px;border:1px solid #cbd5e1;background:#fff" onclick="document.getElementById(\'todo-pick\').remove()">キャンセル</button><button type="button" id="tp-ok" style="font:inherit;cursor:pointer;padding:8px 26px;font-weight:900;font-size:15px;border:2px solid #0f766e;background:#0f766e;color:#fff" onclick="_todoPickOk_()">決定</button></div></div>';
   document.body.appendChild(d); d.onclick=function(e){ if(e.target===d) d.remove(); }; _todoPickDraw_(cur); }
 function _todoPickDraw_(cur0){ var P=window._todoPick_, g=document.getElementById('tp-grid'); if(!P||!g) return; var q=(DB.inquiries||[]).find(function(x){ return x&&x.id===P.id; }), now=q?_inqBin_(q):'';
   g.innerHTML=INQ_BINS.map(function(b){ var on=P.bin===b.k, was=now===b.k; return '<button type="button" onclick="window._todoPick_.bin=\''+b.k+'\';_todoPickDraw_()" style="font:inherit;cursor:pointer;text-align:left;min-height:56px;padding:8px 10px;font-size:14.5px;font-weight:900;border:'+(on?'4px solid '+b.color:'1.5px solid '+b.color)+';background:'+(on?b.color:'#fff')+';color:'+(on?'#fff':b.color)+'">'+(on?'● ':'○ ')+b.icon+' '+_inqEsc_(b.label)+(was?'<div style="font-size:10.5px;font-weight:700;opacity:.85">いまの種類</div>':'')+'</button>'; }).join('');
   var m=document.getElementById('tp-msg'), mb=_inqBinMeta_(P.bin); if(m) m.innerHTML=(P.bin===now)?'<span style="color:#64748b">いまと同じです（変わりません）</span>':'<span style="color:'+mb.color+'">→ 「'+mb.icon+' '+_inqEsc_(mb.label)+'」に変えます</span>'; }
 function _todoPickOk_(){ var P=window._todoPick_; if(!P) return; var q=(DB.inquiries||[]).find(function(x){ return x&&x.id===P.id; }); var d=document.getElementById('todo-pick'); if(d) d.remove(); if(!q) return;
-  if(P.bin===_inqBin_(q) && q.bin){ return; } _inqSetBin_(P.id, P.bin, P.how==='domain'?'domain':P.how==='one'?'one':'sender'); _todoRefresh_(); }
+  if(P.bin===_inqBin_(q) && q.bin){ return; } _inqSetBin_(P.id, P.bin, (P.how==='domain'||P.how==='sender'||P.how==='subject')?P.how:'one'); _todoRefresh_(); }
 // 振り分けの直し: 種類を変えたら「次からはこう」と覚える
 function _todoFixBin_(id, bin, sel){ var q=(DB.inquiries||[]).find(function(x){ return x&&x.id===id; }); if(!q||!bin) return; var m=_inqBinMeta_(bin);
   var who=q.from_company||q.from_name||q.from_email||'この差出人';
