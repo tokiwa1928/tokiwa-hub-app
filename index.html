@@ -21351,6 +21351,7 @@ function renderProofingList(){
         <span style="color:#b45309">納期 ${info.due||'—'}</span>
       </div>
       ${quickSel}
+      ${_boxCaseChip_(p)}
     </div>`;
   }
 
@@ -23197,6 +23198,35 @@ function _doCreateProofingManual_(){
 }
 
 // 校正ステータスを更新
+// ═══ BOXCASE-UI-1（11/29 本多さん「Box で校正ボックスのつなぎを」）: 校正BOX の動きに合わせて、Box の案件フォルダを Hub が進める（人はフォルダを作らない・中を触らない） ═══
+//   校正データを上げる → ○校内校 に入る ／ 段階を「校正中」（お客様へ出した）にする → ○校出し ができる ／ 修正指示（戻り）を上げる → ○校戻り ／ 校了 → 90_校了 と 91_外注データ
+//   カードと詳細の「📦 Box」でそのフォルダが開く。Box が使えないとき・失敗したときは、校正BOX の動きは止めずに知らせるだけ
+function _boxCaseNo_(p){ try{ var i=_proofInfo_(p)||{}; var no=String(i.seiban||p.projectId||'').trim(); return /^[A-Za-z]\d{4,}/.test(no)?no:''; }catch(e){ return ''; } }
+async function _boxCaseEnsure_(p){ var no=_boxCaseNo_(p); if(!no) return null; if(p.boxCase && p.boxCase.url) return p.boxCase;
+  var i=_proofInfo_(p)||{}, co=''; try{ co=_coShortName_(p.companyCode||(currentAuth&&(currentAuth.companyId||currentAuth.companyCode)))||''; }catch(e){}
+  var r=await callCloudAPI('boxCaseEnsure',{},{ no:no, company:co||'トキワ印刷', cust:i.cust||'', item:i.prod||'' });
+  if(!r||!r.success) throw new Error((r&&r.error)||'Box のフォルダを作れませんでした'); p.boxCase={ url:r.url, roundUrl:r.roundUrl||r.url, stage:r.stage||'', at:new Date().toISOString() }; try{ saveDB(); }catch(e){} return p.boxCase; }
+async function _boxCaseOpen_(proofingId){ var p=(DB.proofings||[]).find(function(x){ return x&&x.id===proofingId; }); if(!p) return;
+  if(!_boxCaseNo_(p)){ alert('この校正には伝票番号（製番）が付いていないので、Box のフォルダを作れません'); return; }
+  var w=window.open('about:blank','_blank'); try{ var c=await _boxCaseEnsure_(p); if(w) w.location.href=c.roundUrl||c.url; else location.href=c.roundUrl||c.url; }
+  catch(e){ if(w) w.close(); alert('Box のフォルダを開けませんでした: '+(e&&e.message||e)+'\n\n見られないときは、管理者に Box の「Hub案件データ」へ招いてもらってください（Box の設定の画面）'); } }
+async function _boxCaseStep_(p, action, version){ try{ if(!p||!_boxCaseNo_(p)) return; if(window._boxCaseOff_) return;
+    await _boxCaseEnsure_(p); var files=(version&&version.driveFileId)?[{ driveFileId:version.driveFileId, name:version.fileName||'' }]:[];
+    var r=await callCloudAPI('boxCaseStage',{},{ no:_boxCaseNo_(p), action:action, files:files, by:(currentAuth&&currentAuth.userName)||'' });
+    if(!r||!r.success){ if(/unknown_action|BOX_CLIENT_ID|Box に入れません/.test(String(r&&r.error||''))) window._boxCaseOff_=true; throw new Error((r&&r.error)||'失敗'); }
+    p.boxCase=Object.assign({}, p.boxCase||{}, { url:r.url, roundUrl:r.roundUrl||r.url, stage:r.stage||'', stageUrl:r.stageUrl||'', at:new Date().toISOString(), err:'' }); try{ saveDB(); }catch(e){}
+    if(typeof _toastMsg==='function') _toastMsg('📦 Box：'+String(r.stage||'').replace(/^\d+_/,'')+' に'+(files.length?'入れました':'進めました'));
+    try{ renderProofingList(); }catch(e){}
+  }catch(e){ try{ p.boxCase=Object.assign({}, p.boxCase||{}, { err:String(e&&e.message||e).slice(0,120) }); saveDB(); }catch(x){} if(typeof _toastMsg==='function') _toastMsg('⚠ Box のフォルダは進められませんでした（校正BOX はそのまま進んでいます）：'+String(e&&e.message||e).slice(0,80)); } }
+function _boxCaseChip_(p){ if(!_boxCaseNo_(p)) return ''; var b=p.boxCase||{}, st=String(b.stage||'').replace(/^\d+_/,'');
+  return '<span onclick="event.stopPropagation();_boxCaseOpen_(\''+p.id+'\')" title="Box の案件フォルダを開きます（見るだけ。入れる・移すのは校正BOX のボタンで）'+(b.err?'／前回の失敗: '+String(b.err).replace(/"/g,''):'')+'" style="display:inline-block;margin-top:4px;font-size:10.5px;font-weight:700;padding:1px 7px;border:1px solid '+(b.err?'#b91c1c':'#0061d5')+';color:'+(b.err?'#b91c1c':'#0061d5')+';background:#fff;cursor:pointer">📦 Box'+(st?'：'+_escDiff(st):'')+(b.err?' ⚠':'')+'</span>'; }
+// 校正の詳細の上にも Box の帯を出す（開く・今の段階・失敗の知らせ）
+try{ var _spdBox0_=showProofingDetail; showProofingDetail=function(id){ var r=_spdBox0_.apply(this, arguments);
+    try{ var c=document.getElementById('proofing-detail'), p=(DB.proofings||[]).find(function(x){ return x&&x.id===id; }); if(c && p && _boxCaseNo_(p) && !c.querySelector('#box-case-bar')){ var b=p.boxCase||{}, d=document.createElement('div'); d.id='box-case-bar';
+        d.style.cssText='display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:0 0 8px;padding:6px 10px;border:1.5px solid #0061d5;background:#eff6ff;font-size:12.5px';
+        d.innerHTML='<b style="color:#0061d5">📦 Box の案件フォルダ</b><span>'+(b.stage?'今の段階: <b>'+_escDiff(String(b.stage).replace(/^\d+_/,''))+'</b>':'まだ作っていません（開くと作ります）')+'</span>'+(b.err?'<span style="color:#b91c1c;font-weight:700">⚠ 前回は進められませんでした: '+_escDiff(b.err)+'</span>':'')
+          +'<button type="button" style="margin-left:auto;font:inherit;cursor:pointer;font-weight:800;padding:4px 14px;border:1.5px solid #0061d5;background:#0061d5;color:#fff" onclick="_boxCaseOpen_(\''+p.id+'\')">フォルダを開く</button><span style="font-size:11px;color:#475569;width:100%">フォルダの中は見るだけです。入れる・移すのは、この画面の操作（校正データを上げる・段階を変える）で自動で行います。</span>';
+        c.insertBefore(d, c.firstChild); } }catch(e){} return r; }; }catch(e){}
 async function updateProofingStatus(proofingId, status){
   try{ var _pd=(DB.proofings||[]).find(function(x){ return x && x.id===proofingId; }); if(_pd && _pd.isDraft){ _pd.isDraft=false; } }catch(e){}   // FMHUB-12: 動かしたら下書きではない
   try{ var _pm=_proofStatusMeta_(status); if(_pd && /戻|校正中/.test(String(_pm.label||''))){ var _ss=_proofStageSet_(_pd); var _ret=_ss.list.filter(function(x){ return x.kind==='instruction'; })[0]; if(_ret && typeof _toastMsg==='function') _toastMsg('📥 戻りのデータは 詳細の「'+_ret.label+'」の枠（'+_ret.name+'）へ放り込んでください。メールだけの戻りは 📧 連絡を選んで修正指示に取込 で'); } }catch(e){}   // FMHUB-15
@@ -23210,6 +23240,7 @@ async function updateProofingStatus(proofingId, status){
     p.statusLog = p.statusLog || [];
     p.statusLog.push({ at: p.lastMoveAt, from: _prev, to: status, by: (currentAuth?.userName || '') });
     saveDB();
+    try{ var _bm=_proofStatusMeta_(status)||{}; if(_bm.done) _boxCaseStep_(p, 'kouryou'); else if(/校正中/.test(String(_bm.label||'')) && (p.versions||[]).some(function(v){ return v.kind==='proof'; })) _boxCaseStep_(p, 'naiko_ok'); }catch(e){}   // BOXCASE-UI-1
     // 🔔 NOTIFY-1: ステータス変更を通知 (トースト + ブラウザ通知 + 共有先へLW)
     try { _notifyProofStatusChange_(p, _prev, status); } catch(e){}
     try { var _lm=_proofStatusMeta_(status); _lwAutoPost_(p, { kind:_lm.label||status, comment:'段階を「'+(_lm.label||status)+'」にしました' }); } catch(e){}   // LWSYNC-1
@@ -23268,6 +23299,7 @@ async function uploadProofVersion(proofingId){
   p.versions.push(version);
   p.status = 'waiting';
   p.lastMoveAt = new Date().toISOString();  // STALE-1: アップロードも活動として記録
+  try{ _boxCaseStep_(p, versionKind==='instruction'?'back':versionKind==='proof'?'made':'put', version); }catch(e){}   // BOXCASE-UI-1: 校正データ＝○校内校へ／修正指示＝○校戻りへ／原稿など＝今の段階へ
   try{ _lwAutoPost_(p, { kind:(_proofRoundLabel_?_proofRoundLabel_(version.round||1, version.kind):'')||'校正', comment:'校正データ「'+(version.fileName||'')+'」を上げました', fileIds:[version.driveFileId] }); }catch(e){}   // LWSYNC-1
   saveDB();
 
