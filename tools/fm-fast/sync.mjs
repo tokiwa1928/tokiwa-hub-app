@@ -47,8 +47,22 @@ const recs = resp => (resp.data || []).map(d => ({ recordId: d.recordId, modId: 
 function 日付_(d) { return String(d.getMonth() + 1).padStart(2, '0') + '/' + String(d.getDate()).padStart(2, '0') + '/' + d.getFullYear(); }
 
 // ---------------------------------------------------------------- D1（wrangler）
+// HUBDB-RETRY-1（11/29）: wrangler が失敗したとき、理由（標準出力に出る JSON の error）をログに出し、一時的な失敗は 3 回まで待ってやり直す。
+//   これまでは「Command failed」としか出ず、原因（上限・混雑・認証）が分からないまま失敗の通知だけが届いていた
 function d1(args) {
-  return execFileSync('npx', ['--yes', 'wrangler@4', 'd1', 'execute', DB, '--remote', '--yes', ...args], { encoding: 'utf8', maxBuffer: 1 << 30, stdio: ['ignore', 'pipe', 'inherit'] });
+  let last = null;
+  for (let t = 0; t < 3; t++) {
+    try { return execFileSync('npx', ['--yes', 'wrangler@4', 'd1', 'execute', DB, '--remote', '--yes', ...args], { encoding: 'utf8', maxBuffer: 1 << 30, stdio: ['ignore', 'pipe', 'pipe'] }); }
+    catch (e) {
+      last = e; const out = String((e && e.stdout) || '').slice(-1500), err = String((e && e.stderr) || '').slice(-1500);
+      console.error('[D1 失敗 ' + (t + 1) + '/3] ' + String(args.slice(0, 2).join(' ')).slice(0, 160));
+      if (out.trim()) console.error('  stdout: ' + out.trim());
+      if (err.trim()) console.error('  stderr: ' + err.trim());
+      if (/exceeded|limit|quota|10000|Authentication|not authorized|code: 7500|code: 10000/i.test(out + err)) break;   // 上限・認証は待っても直らない
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 15000 * (t + 1));
+    }
+  }
+  throw last;
 }
 function d1json(sql) { const out = d1(['--json', '--command', sql]); const j = JSON.parse(out.slice(out.indexOf('['))); return (j[0] && j[0].results) || []; }
 const q = s => "'" + String(s).replace(/'/g, "''") + "'";
