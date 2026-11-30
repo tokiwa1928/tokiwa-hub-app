@@ -4540,6 +4540,8 @@ html body :is(div,section,article,aside,form,fieldset,details):is(:has(> table),
   //   ② 同じ会社の同じ商品＝同じユーザー（無ければ同じ得意先）で、品名の元（「名刺」など）が同じ → 流用
   //   ③ 近いもの＝それ以外で一部が合うもの → 流用（ロット区分 新規）
   var AI段 = { 1: 'リピート', 2: '同じ会社の同じ商品', 3: '近いもの' };
+  // AIPAST-1: 略した会社名。短いほうの名前の 2 文字ずつの並びが、7 割以上 長いほうに入っていれば同じ会社と見る（3 文字以上のときだけ）
+  function 社が近い(a, b) { a = String(a || ''); b = String(b || ''); var s = a.length <= b.length ? a : b, l = a.length <= b.length ? b : a; if (s.length < 3) return false; var n = 0, hit = 0; for (var i = 0; i + 2 <= s.length; i++) { n++; if (l.indexOf(s.substr(i, 2)) >= 0) hit++; } return n >= 2 && hit / n >= 0.7; }
   function AI候補(o) {
     if (!索引) return [];
     var P = 索引位置, 行 = 索引.行;
@@ -4554,11 +4556,11 @@ html body :is(div,section,article,aside,form,fieldset,details):is(:has(> table),
     var out = [];
     for (var i = 0; i < 行.length; i++) {
       var r = 行[i];
-      if (!段階が合う(r[P['案件区分']]) && String(r[P['案件区分']] || '') !== '受注') continue;
+      var _kb = String(r[P['案件区分']] || ''); if (!段階が合う(_kb) && _kb !== '受注' && _kb !== '') continue;   // AIPAST-1（11/30 本多さん「受注からひろう」）: 区分が空の伝票は受注（FileMaker の受注はほとんどが空）。見積の画面でも候補に入れる
       var rc = String(r[P['得意先コード']] || ''), ru = 社(r[P['ユーザー名']]), ri = AI文字(r[P['製品名']]);
       var ri元 = AI文字(String(r[P['製品名']] || '').replace(/[（(][^）)]*[）)]/g, ''));
       var 得意先が合う = cust有 && !!custSet[rc];
-      var ユーザーが合う = !!(user && ru && (ru === user || ru.indexOf(user) >= 0 || user.indexOf(ru) >= 0));
+      var ユーザーが合う = !!(user && ru && (ru === user || ru.indexOf(user) >= 0 || user.indexOf(ru) >= 0 || 社が近い(user, ru)));   // AIPAST-1: 「東海大相模」と「東海大学付属相模中学校・高等学校」のような略した名前も同じ会社として見る
       var 会社が合う = user ? ユーザーが合う : 得意先が合う;
       var 品名が同じ = !!(item && ri === item), 元が同じ = !!(元 && ri元 && (ri元 === 元 || ri元.indexOf(元) >= 0 || 元.indexOf(ri元) >= 0));
       var 段 = 0, why = [];
@@ -4626,7 +4628,7 @@ html body :is(div,section,article,aside,form,fieldset,details):is(:has(> table),
         + (段 === 1 ? '① リピートがあります（同じ得意先・ユーザー・品名）。必ずこれを元に起こします（ロット区分 リピート）'
           : 段 === 2 ? '② リピートはありません。同じ会社の同じ商品を元に起こします'
           : 段 === 3 ? '③ 同じ会社の同じ商品もありません。近いものを元に起こします（ロット区分 新規）'
-          : '✖ 近いものもありません。新しく起こします（ロット区分 新規）') + '</div>'
+          : (!索引 ? '<span style="color:#b91c1c;font-weight:900">⚠ 伝票の一覧（索引）がまだ読めていないので、過去の受注を探せていません。黒い帯の「ログイン」を押してから、もう一度「読み取って探す」を押してください</span>' : '✖ 近いものもありません。新しく起こします（ロット区分 新規）')) + '</div>'
         + (c.length ? '<table style="width:100%;border-collapse:collapse;font-size:12px;margin-top:4px"><tr style="background:#f1f5f9"><th></th><th style="text-align:left;padding:2px 6px">伝票</th><th style="text-align:left;padding:2px 6px">段階</th><th style="text-align:left;padding:2px 6px">起票日</th><th style="text-align:left;padding:2px 6px">ユーザー</th><th style="text-align:left;padding:2px 6px">製品名</th><th style="padding:2px 6px">数量</th><th style="text-align:left;padding:2px 6px">合ったところ</th></tr>'
           + c.map(function (x, i) { return '<tr style="border-bottom:1px solid #f1f5f9"><td style="padding:2px 6px"><input type="radio" name="aik-src-' + k + '" value="' + i + '"' + (i === 既定 ? ' checked' : '') + '></td><td style="padding:2px 6px"><b>' + e(x['伝票番号'] || x['見積番号']) + '</b></td><td style="padding:2px 6px">' + e(x['案件区分']) + '</td><td style="padding:2px 6px">' + e(x['起票日']) + '</td><td style="padding:2px 6px">' + e(x['ユーザー名']) + '</td><td style="padding:2px 6px">' + e(x['製品名']) + '</td><td style="padding:2px 6px;text-align:right">' + e(x['合計数1']) + '</td><td style="padding:2px 6px;color:#475569">' + e(x.わけ) + ' <b style="color:' + (x.段 === 1 ? '#166534' : x.段 === 2 ? '#1d4ed8' : '#92400e') + '">' + (x.段 === 1 ? '①' : x.段 === 2 ? '②' : '③') + AI段[x.段] + '</b></td></tr>'; }).join('')
           + '<tr><td style="padding:2px 6px"><input type="radio" name="aik-src-' + k + '" value="-1"' + (既定 < 0 ? ' checked' : '') + '></td><td colspan="7" style="padding:2px 6px;color:#475569">どれも使わず、新しく起こす</td></tr></table>' : '')
