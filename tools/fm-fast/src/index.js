@@ -12,6 +12,20 @@ export default {
     const cors = { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Methods': 'POST, GET, OPTIONS', 'Access-Control-Allow-Headers': 'Content-Type', 'Access-Control-Max-Age': '86400' };
     if (request.method === 'OPTIONS') return new Response(null, { status: 204, headers: cors });
     const json = (o, status) => new Response(JSON.stringify(o), { status: status || 200, headers: { ...cors, 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' } });
+    // VIEWKEY-1（12/1）: 開発が本物のデータで画面を確かめるための「見るだけの鍵」を Hub（Apps Script）へ取り次ぐ。
+    //   鍵はヘッダー x-hub-view-key で届く（Claude の環境の安全な入力画面に入れたものを、環境が付ける）。ここでは持たない・確かめない。
+    //   通すかどうか・読む操作に限ることは Hub 側（36_view_key.js）が決める。
+    if (new URL(request.url).pathname === '/hubview') {
+      const vk = request.headers.get('x-hub-view-key') || '';
+      if (!vk) return json({ success: false, error: 'view_key_missing' }, 401);
+      let body = {};
+      if (request.method === 'POST') { try { body = JSON.parse(await request.text() || '{}'); } catch (e) { return json({ success: false, error: 'invalid_json' }, 400); } }
+      else new URL(request.url).searchParams.forEach((v, k) => { body[k] = v; });
+      delete body.idToken; delete body.accessToken; delete body.apiKey; body.viewKey = vk;
+      const hub = env.HUB_URL || 'https://script.google.com/macros/s/AKfycbw9-8Nnq3jV9lCDUEf7JOvQM_yAy1ZYnOIab-TYP3TZ-BtH7RosxKSeXmr-FvkxMVhv/exec';
+      const r = await fetch(hub + '?action=' + encodeURIComponent(String(body.action || '')), { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify(body), redirect: 'follow' });
+      return new Response(await r.text(), { status: 200, headers: { ...cors, 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' } });
+    }
     if (request.method === 'GET') return json({ ok: true, who: 'tokiwa-fm-fast', actions: ['画面_読み込み', '画面_recordIdで読む'].concat(env.DB ? D1の操作 : []), d1: !!env.DB, t: new Date().toISOString() });
     let req = {};
     try { req = JSON.parse(await request.text() || '{}'); } catch (e) { return json({ ok: false, error: '中身が JSON ではありません' }, 400); }
