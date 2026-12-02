@@ -31,7 +31,9 @@ export default {
     try { req = JSON.parse(await request.text() || '{}'); } catch (e) { return json({ ok: false, error: '中身が JSON ではありません' }, 400); }
     const t0 = Date.now();
     try {
-      const who = await authorize(req, env);
+      // VIEWKEY-2（12/2 本多さん「FileMaker の伝票も見られたほうがいい」）: 見るだけの鍵では、読む操作だけ通す
+      const vk = request.headers.get('x-hub-view-key') || '';
+      const who = (vk && !req.idToken) ? await 鍵で見る(vk, req, env) : await authorize(req, env);
       const tAuth = Date.now() - t0;
       let data;
       if (env.DB && D1の操作.indexOf(req.action) >= 0) {   // HUBDB-1
@@ -52,6 +54,22 @@ export default {
     }
   }
 };
+
+// ------------------------------------------------------------ 見るだけの鍵（VIEWKEY-2）
+//   鍵が合っているかは Hub（Apps Script の hubViewCheck）に聞く。合っていたら 10 分おぼえる。書く操作（D1_更新 など）は通さない。
+const 鍵で読める = ['画面_読み込み', '画面_recordIdで読む', '写し_索引を配る', '写し_差分', '画面_一覧', '写し_一覧', '写し_読み込み', 'D1_状態'];
+async function 鍵で見る(vk, req, env) {
+  if (鍵で読める.indexOf(req.action) < 0) throw new Error('見るだけの鍵ではできない操作です: ' + req.action);
+  const key = 'vk:' + await sha256(vk), hit = mem.users.get(key);
+  if (hit && hit.exp > Date.now()) return hit;
+  const hub = env.HUB_URL || 'https://script.google.com/macros/s/AKfycbw9-8Nnq3jV9lCDUEf7JOvQM_yAy1ZYnOIab-TYP3TZ-BtH7RosxKSeXmr-FvkxMVhv/exec';
+  const r = await fetch(hub + '?action=hubViewCheck', { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify({ action: 'hubViewCheck', viewKey: vk }), redirect: 'follow' });
+  const j = await r.json().catch(() => ({}));
+  if (!j || !j.success || !j.view) throw new Error('見るだけの鍵が違うか、止められています');
+  const who = { email: 'view-key', exp: Date.now() + 10 * 60 * 1000 };
+  mem.users.set(key, who);
+  return who;
+}
 
 // ------------------------------------------------------------ 誰が呼んだか（Apps Script の authorize_ と同じ判定）
 async function authorize(req, env) {
