@@ -5,8 +5,8 @@
 // - キャッシュ名の version を上げると自動で旧キャッシュを掃除
 // ============================================================
 
-const CACHE_VERSION = 'tokiwa-hub-v805';
-const RUNTIME_CACHE = 'tokiwa-hub-runtime-v588';
+const CACHE_VERSION = 'tokiwa-hub-v806';
+const RUNTIME_CACHE = 'tokiwa-hub-runtime-v589';
 
 
 // 起動時に最低限プリキャッシュするアセット (任意で増やせる)

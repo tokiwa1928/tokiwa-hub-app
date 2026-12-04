@@ -22330,8 +22330,8 @@ function _lwAutoPost_(p, o){
     var title=(((p.fmNo?p.fmNo+' ':'')+(p.custName?p.custName+' ':'')+(p.prodName||'')).trim())||'校正';
     var data={ action:'lwSyncInsert', postId:(p.lwNote&&p.lwNote.postId)||'', groupId:(p.lwNote&&p.lwNote.groupId)||'', title:p.lwNote?'':title, kind:o.kind||'',
       comment:(o.comment?String(o.comment)+'\n':'')+'🔗 Tokiwa Hub で詳細: '+_hubLink_('proof', p.id), by:who, fileIds:(o.fileIds||[]).filter(Boolean), uploads:o.uploads||[],
-      mailSubject:o.mailSubject||'', mailFrom:o.mailFrom||'', mailBody:o.mailBody||'', notify:true };
-    return _lwGas_(data).then(function(r){
+      mailSubject:o.mailSubject||'', mailFrom:o.mailFrom||'', mailBody:o.mailBody||'', notify:true, category:o.category||'' };
+    return _lwGas_(data).then(function(r){ _lwCatToast_(r, o.category);
       if(r && !r.success && /lw_sync_not_setup|unknown_action/.test(String(r.error||''))){ window._lwSyncOff_=true; return; }
       if(!r || !r.success){ if(typeof _toastMsg==='function') _toastMsg('⚠ LW ノートに書けませんでした（'+String((r&&r.error)||'応答なし')+'）'); return; }
       if(!p.lwNote) p.lwNote={ groupId:r.groupId||'', groupName:r.groupName||'', postId:String(r.postId), title:title };
@@ -22474,6 +22474,10 @@ function _lwSyncStart_(){
 //   受注登録の「📨 ノートへ送る」→ 指示書（sagyo.html）を裏で描いて PDF にし（Drive の案件フォルダ 06_指示書。無ければ校正カードのフォルダ）、
 //   その伝票の校正BOXカードにつながる LINE WORKS のノートへ添付して書き込む（カードが無ければメディア部に新しくノートを作り、伝票番号で覚える）
 //   データ（入稿データ）は Drive の整備ができてから足す
+// LWCAT-SET-1: ノートを作るときのカテゴリー（タブ）。入らなかったら、手で直すよう知らせる
+function _lwCatToast_(r, want){ if(!want || !r || !r.success) return; var c=r.cat||null;
+  if(c && c.ok){ try{ _toastMsg('🗂 ノートを「'+c.name+'」に入れました'); }catch(e){} return; }
+  setTimeout(function(){ alert('⚠ ノートのカテゴリーを「'+want+'」にできませんでした'+(c&&c.why?'（'+c.why+'）':(c?'':'（サーバーが古いままです）'))+'。\nLINE WORKS でノートのカテゴリーを手で「'+(c&&c.name||want)+'」にしてください'); }, 800); }
 window._sagyoToLw_ = function(no, type, opts){   // REPEAT-JUDGE-1: opts={ text: ノートに足す文, inq: 問い合わせID（その添付もノートに貼る） }
   opts=opts||{};
   no=String(no||'').trim(); type=(type==='seizo')?'seizo':'gaichu'; var label=(type==='seizo')?'製造指示書':'外注指示書';
@@ -22509,15 +22513,15 @@ window._sagyoToLw_ = function(no, type, opts){   // REPEAT-JUDGE-1: opts={ text:
     // 3. ノートへ
     var who=(currentAuth&&currentAuth.userName)||'';
     var comment=(opts.text?String(opts.text)+'\n':'')+'📄 '+label+'を付けました（伝票 '+no+'）'+(uploads&&uploads.length?'／問い合わせの添付 '+uploads.length+' 件':'')+(fileUrl?'\n'+fileUrl:'');
-    if(card){ _lwAutoPost_(card, { kind:'作業伝票', comment:comment, fileIds:[fileId], uploads:uploads||[] });
+    if(card){ _lwAutoPost_(card, { kind:'作業伝票', comment:comment, fileIds:[fileId], uploads:uploads||[], category:opts.category||'' });
       card.versions=card.versions||[]; card.versions.push({ id:'VER'+Date.now(), fileName:no+'_'+label+'.pdf', kind:'instruction', round:card._proofRound||1, subVersion:1, uploadedAt:new Date().toISOString(), driveFileId:fileId, driveUrl:fileUrl, feedback:'【'+(who||'社内')+'】\n'+label+'をノートへ送りました', annotations:[], manual:true });
       card.lastMoveAt=new Date().toISOString(); try{ saveDB(); }catch(e){} try{ renderProofingList(); }catch(e){}
       toast('📨 '+label+'をノートへ送りました（校正BOX のカードにも記録）'); return true; }
     DB.lwSlipNotes=DB.lwSlipNotes||{}; var m=DB.lwSlipNotes[no]||{};
     var pj=(DB.projects||[]).find(function(p){ return p && p.fm && String(p.fm['fm-denpyo']||'')===no; });
     var title=(no+' '+((pj&&pj.cust)||'')+' '+((pj&&pj.item)||'')).trim();
-    return _lwGas_({ action:'lwSyncInsert', postId:m.postId||'', groupId:m.groupId||'', title:m.postId?'':title, kind:'作業伝票', comment:comment+'\n🔗 Tokiwa Hub: '+_hubLink_('case', no), by:who, fileIds:[fileId], uploads:uploads||[], notify:true })
-      .then(function(r){ if(!r||!r.success) throw new Error((r&&r.error)||'ノートに書けませんでした'); DB.lwSlipNotes[no]={ postId:String(r.postId||m.postId||''), groupId:r.groupId||m.groupId||'', at:new Date().toISOString() }; try{ saveDB(); }catch(e){} toast('📨 '+label+'をノートへ送りました（'+title+'）'); return true; });
+    return _lwGas_({ action:'lwSyncInsert', postId:m.postId||'', groupId:m.groupId||'', title:m.postId?'':title, kind:'作業伝票', comment:comment+'\n🔗 Tokiwa Hub: '+_hubLink_('case', no), by:who, fileIds:[fileId], uploads:uploads||[], notify:true, category:opts.category||'' })
+      .then(function(r){ if(!r||!r.success) throw new Error((r&&r.error)||'ノートに書けませんでした'); _lwCatToast_(r, opts.category); DB.lwSlipNotes[no]={ postId:String(r.postId||m.postId||''), groupId:r.groupId||m.groupId||'', at:new Date().toISOString() }; try{ saveDB(); }catch(e){} toast('📨 '+label+'をノートへ送りました（'+title+'）'); return true; });
   }).catch(function(e){ try{ fr.remove(); }catch(x){} alert('ノートへ送れませんでした: '+String(e&&e.message||e)); return false; });
 };
 // KITAORDER-1（11/26 本多さん「tokiwahub で発注依頼もかけられるように。北上プリントの場合は、トキワ印刷案件（トキワ→北上）にノート作成して、
