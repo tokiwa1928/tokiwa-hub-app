@@ -4670,15 +4670,15 @@ html body :is(div,section,article,aside,form,fieldset,details):is(:has(> table),
     Array.prototype.forEach.call(document.querySelectorAll('.aik-make'), function (b) { b.onclick = function () { AIで起こす(Number(b.getAttribute('data-k'))); }; });
     Array.prototype.forEach.call(document.querySelectorAll('.aik-test'), function (b) { b.onclick = function () { AIでテスト(Number(b.getAttribute('data-k'))); }; });
   }
-  function AIで起こす(k) {
-    var row = AI起票.行[k]; if (!row) return;
+  function AIで起こす(k, テスト起票) {   // AITEST-2: テスト起票＝本当に FileMaker に作ってノートにも送る。伝票の社内メモとノートに「🧪テスト」と書く
+    var row = AI起票.行[k]; if (!row) return; AI起票.テスト起票 = !!テスト起票;
     var sel = document.querySelector('input[name="aik-src-' + k + '"]:checked'), i = sel ? Number(sel.value) : -1;
     var src = i >= 0 ? row.候補[i] : null, o = row.依頼, 種別 = 起こす種別;
     var how = !src ? '新規' : src.段 === 1 ? 'リピート' : src.段 === 2 ? '同じ商品を流用' : '近いものを流用';
-    var 自動 = AI自動保存();   // AI-KIHYO-8
-    if (row.候補.length && row.候補[0].段 === 1 && (!src || src.段 !== 1) && !confirm('リピート（' + (row.候補[0]['伝票番号'] || row.候補[0]['見積番号']) + '）があります。決まりではリピートを元にします。それでも別のものから起こしますか？')) return;
+    var 自動 = AI自動保存() || !!テスト起票;   // AI-KIHYO-8
+    if (!テスト起票 && row.候補.length && row.候補[0].段 === 1 && (!src || src.段 !== 1) && !confirm('リピート（' + (row.候補[0]['伝票番号'] || row.候補[0]['見積番号']) + '）があります。決まりではリピートを元にします。それでも別のものから起こしますか？')) return;
     var ロット = src && src.段 === 1 ? 'リピート' : '新規';   // ②③・新規は「新規」（本多さん 10/30）
-    if (Object.keys(変更分()).length && !confirm('保存していない編集があります。捨てて起こしますか？')) return;
+    if (Object.keys(変更分()).length && !テスト起票 && !confirm('保存していない編集があります。捨てて起こしますか？')) return;
     if (!自動 && !confirm(種別 + 'を起こします（' + how + (src ? '・元 ' + (src['伝票番号'] || src['見積番号']) : '') + '）。\nFileMaker に新しい伝票ができます。読み取った品名・数量などを入れるので、確かめてから「保存」してください。')) return;
     var m = $('fm-ai-kihyo'); if (m) m.remove();
     待機(true); 失敗(''); diff.style.display = 'none'; 状態(作成中の文(種別) + (src ? '元 ' + (src['伝票番号'] || src['見積番号']) : '新規')); var t0 = Date.now();
@@ -4690,8 +4690,9 @@ html body :is(div,section,article,aside,form,fieldset,details):is(:has(> table),
     p.then(function (r) {
       var n2 = String(r.record.fields['伝票番号'] || r.record.fields['見積番号'] || '');
       受け取る(r, '🤖 ' + how + 'で' + 作成した文(種別) + n2 + (src ? '（元 ' + (src['伝票番号'] || src['見積番号']) + '）' : ''), Date.now() - t0);
-      AI起票.how = how; AI起票.元番号 = src ? String(src['伝票番号'] || src['見積番号'] || '') : ''; AI起票.ノート依頼 = !!(自動 && 問い合わせ予約 && 種別 === '受注');   // REPEAT-JUDGE-1
+      AI起票.how = how; AI起票.元番号 = src ? String(src['伝票番号'] || src['見積番号'] || '') : ''; AI起票.ノート依頼 = !!(自動 && (問い合わせ予約 || テスト起票) && 種別 === '受注');   // REPEAT-JUDGE-1
       setTimeout(function () { AIの値を入れる(o, !src, ロット, src);
+        if (テスト起票) { var nt = $('f-note'); if (nt && String(nt.value).indexOf('🧪テスト') < 0) { nt.value = '【🧪テスト起票・消してOK】' + (nt.value ? '\n' + nt.value : ''); nt.dispatchEvent(new Event('input', { bubbles: true })); nt.dispatchEvent(new Event('change', { bubbles: true })); } }
         var 判 = src ? (状態(stat.textContent + '　🤖 仕様・版下の変更を判定しています…', 'ok'), AI変更判定(o, (現在 && 現在.fields) || {}).then(function (d) { var tx = AI判定を入れる(d); 状態(String(stat.textContent).replace(/　🤖 仕様・版下の変更を判定しています…/, '') + '　🤖 ' + tx, 'ok'); }).catch(function (e) { console.warn('[REPEAT-JUDGE-1]', e); 状態(String(stat.textContent).replace(/　🤖 仕様・版下の変更を判定しています…/, '') + '　⚠ 仕様・版下の判定ができませんでした（' + String(e.message || e).slice(0, 60) + '）。欄を確かめてください', 'err'); })) : Promise.resolve();
         判.then(function () { if (自動) setTimeout(function () { AIで保存(o, src, how, n2); }, 600); }); }, 400);
       // PARK-1: 預かり中の見積書に合うものがないか、Hub 本体に確かめてもらう（問い合わせから来ていない起票でも）
@@ -4816,8 +4817,10 @@ html body :is(div,section,article,aside,form,fieldset,details):is(:has(> table),
         + 行('ノートに貼るもの', '製造指示書の PDF' + (添付.length ? '・問い合わせの添付 ' + 添付.length + ' 件（' + e(添付.join('、')) + '）' : (問い合わせ予約 ? '（問い合わせに添付なし）' : '（問い合わせから来ていないので添付なし）')))
         + '</table><div style="margin-top:12px;display:flex;gap:8px;justify-content:flex-end">'
         + '<button id="aitest-close" style="padding:6px 14px;border:1px solid #94a3b8;background:#fff;border-radius:6px">閉じる</button>'
+        + (起こす種別 === '受注' ? '<button id="aitest-real" style="padding:6px 14px;background:#5b21b6;color:#fff;border:0;border-radius:6px;font-weight:700" title="本当に FileMaker に伝票を作り、ノートにも送ります。どちらにも「🧪テスト」と書きます">🧪 テストとして FileMaker とノートに作る</button>' : '')
         + '<button id="aitest-go" style="padding:6px 14px;background:#166534;color:#fff;border:0;border-radius:6px;font-weight:700">この内容で本番で起こす</button></div>';
       $('aitest-close').onclick = function () { m.remove(); };
+      if ($('aitest-real')) $('aitest-real').onclick = function () { if (!confirm('🧪 テストとして本当に作ります。\n・FileMaker に新しい伝票ができます（社内メモに「🧪テスト起票・消してOK」）\n・保存して、LINE WORKS のノートに指示書' + (問い合わせ予約 ? 'と問い合わせの添付' : '') + 'を送ります（「🧪【テスト】対応不要」と書きます）\n終わったら伝票は消してください。続けますか？')) return; m.remove(); AIで起こす(k, true); };
       $('aitest-go').onclick = function () { if (!confirm('本番です。FileMaker に伝票を作り、' + (問い合わせ予約 ? '保存のあとノートに送ります。' : '欄に値を入れます。') + '続けますか？')) return; m.remove(); AIで起こす(k); };
     });
   }
@@ -4826,6 +4829,7 @@ html body :is(div,section,article,aside,form,fieldset,details):is(:has(> table),
     if (!AI起票.ノート依頼 || !no) return false; AI起票.ノート依頼 = false; AI起票.自動ノート = false;
     var sz = String(($('f-seizo') || {}).value || ''), t = (sz === '完全外製' || sz === '部分外製' || sz === '分離外製') ? 'gaichu' : 'seizo';
     var 文 = AIノートの文(AI起票.how, AI起票.元番号, AI起票.判定);
+    if (AI起票.テスト起票) { 文 = '🧪【テスト】これはテストです。対応は不要です\n' + 文; AI起票.テスト起票 = false; }
     setTimeout(function () { try { if (window.parent && window.parent !== window && typeof window.parent._sagyoToLw_ === 'function') window.parent._sagyoToLw_(no, t, { text: 文, inq: 問い合わせ予約 || '' }); } catch (e) {} }, 1500);
     return true;
   };
