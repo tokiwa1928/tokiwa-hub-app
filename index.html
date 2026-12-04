@@ -22478,6 +22478,37 @@ function _lwSyncStart_(){
 function _lwCatToast_(r, want){ if(!want || !r || !r.success) return; var c=r.cat||null;
   if(c && c.ok){ try{ _toastMsg('🗂 ノートを「'+c.name+'」に入れました'); }catch(e){} return; }
   setTimeout(function(){ alert('⚠ ノートのカテゴリーを「'+want+'」にできませんでした'+(c&&c.why?'（'+c.why+'）':(c?'':'（サーバーが古いままです）'))+'。\nLINE WORKS でノートのカテゴリーを手で「'+(c&&c.name||want)+'」にしてください'); }, 800); }
+// ═══ PREV-DATA-1（12/4 本多さん「DTP 無・校正だけのカードは、前回データを探してきて添付する仕組みに」）═══
+//   前回伝票番号から: ① 前回の校正BOX カードの「09_校了」フォルダ → ② そのカードの校了／最後の校正の版 → ③ 前回の案件フォルダの「04_データ」。
+//   見つからなければ、そのまた前回へ（2 回まで）。見つけたものはこのカードの「01_入稿データ」に写して、版（支給データ）として記録する
+window._proofPrevData_ = async function(card){
+  var no=String(card.prevFmNo||''); if(!no) return { files:[], why:'前回伝票番号がありません' };
+  var skip=/指示書|納品書|請求書|見積|領収/;
+  var pick=function(fs){ fs=(fs||[]).filter(function(f){ return f && f.id && !skip.test(f.name||''); }); var pdf=fs.filter(function(f){ return /pdf/i.test(f.mime||'')||/\.pdf$/i.test(f.name||''); }); return (pdf.length?pdf:fs).slice(0,3); };
+  var list=async function(id){ if(!id) return []; try{ var r=await callCloudAPI('listFolderFiles',{},{ folderId:id }); return (r&&r.success&&r.files)||[]; }catch(e){ return []; } };
+  var found=null, seen={};
+  for(var hop=0; hop<3 && no && !seen[no] && !found; hop++){ seen[no]=1;
+    var pc=(DB.proofings||[]).filter(function(x){ return x && x.id!==card.id && (String(x.fmNo||'')===no || (x.fmNos||[]).map(String).indexOf(no)>=0); }).sort(function(a,b){ return String(b.createdAt||'')<String(a.createdAt||'')?-1:1; })[0];
+    if(pc){
+      var sf=pc.driveSubFolders&&pc.driveSubFolders['09_校了']; var fs=pick(await list(sf&&sf.id)); if(fs.length){ found={ from:no, where:'校了データ', files:fs }; break; }
+      var vs=(pc.versions||[]).filter(function(v){ return v && v.driveFileId && !v.fromPrev; });
+      var fin=vs.filter(function(v){ return v.kind==='final'; }), pr=vs.filter(function(v){ return v.kind==='proof'; });
+      var vv=(fin.length?fin:pr).slice(-2).reverse().map(function(v){ return { id:v.driveFileId, name:v.fileName||'前回のデータ', mime:'' }; });
+      if(vv.length){ found={ from:no, where:fin.length?'校了の版':'最後の校正', files:vv }; break; }
+    }
+    try{ var cf=await callCloudAPI('caseFolderByDenpyo',{},{ denpyo:no }); var d=cf&&cf.success&&cf.found&&cf.subFolders&&cf.subFolders['04_データ']; var fs2=pick(await list(d&&(d.id||d))); if(fs2.length){ found={ from:no, where:'案件フォルダのデータ', files:fs2 }; break; } }catch(e){}
+    no=pc&&pc.prevFmNo?String(pc.prevFmNo):'';
+  }
+  if(!found) return { files:[], why:'伝票 '+card.prevFmNo+' の校正BOX・案件フォルダにデータがありません' };
+  // カードの「支給データ」に写す（写せなくても、元のファイルをそのまま付ける）
+  try{ await ensureProofDriveFolder(card.id, true); var dst=card.driveSubFolders&&card.driveSubFolders['01_入稿データ'];
+    if(dst&&dst.id){ await callCloudAPI('copyFilesToFolder',{},{ folderId:dst.id, fileIds:found.files.map(function(f){ return f.id; }) });
+      var now=await list(dst.id); found.files=found.files.map(function(f){ var c=now.filter(function(x){ return x.name===f.name; })[0]; return c?{ id:c.id, name:c.name, url:c.url }:f; }); } }catch(e){ console.warn('[PREV-DATA-1]', e); }
+  card.versions=card.versions||[];
+  found.files.forEach(function(f,i){ card.versions.push({ id:'VPREV'+Date.now()+'-'+i, fileName:'前回データ（'+found.from+'）'+f.name, kind:'manuscript', round:1, subVersion:1, uploadedAt:new Date().toISOString(), driveFileId:f.id, driveUrl:f.url||('https://drive.google.com/file/d/'+f.id+'/view'), feedback:'【自動】前回（伝票 '+found.from+'）の'+found.where+'を付けました', annotations:[], manual:true, fromPrev:true }); });
+  card.lastMoveAt=new Date().toISOString(); try{ saveDB(); }catch(e){} try{ renderProofingList(); }catch(e){}
+  return found;
+};
 window._sagyoToLw_ = function(no, type, opts){   // REPEAT-JUDGE-1: opts={ text: ノートに足す文, inq: 問い合わせID（その添付もノートに貼る） }
   opts=opts||{};
   no=String(no||'').trim(); type=(type==='seizo')?'seizo':'gaichu'; var label=(type==='seizo')?'製造指示書':'外注指示書';
@@ -22510,10 +22541,17 @@ window._sagyoToLw_ = function(no, type, opts){   // REPEAT-JUDGE-1: opts={ text:
     return atts.reduce(function(p,a,i){ return p.then(function(out){ var nm=String(a.name||a.filename||'').replace(/^.*\//,'')||('添付'+(i+1));
       return callCloudAPI('comAttachmentGet',{},{ id:inq.id, name:nm, idx:i }).then(function(r){ if(r&&r.success&&r.base64) out.push({ name:r.name||nm, type:r.mime||'application/octet-stream', b64:r.base64 }); return out; }).catch(function(){ return out; }); }); }, Promise.resolve([]));
   }).then(function(uploads){
+    // PREV-DATA-1: 校正だけ出すカード（DTP 無）は、前回のデータを探してカードの「支給データ」に入れ、ノートにも貼る
+    if(!(card && card.proofOnly && typeof _proofPrevData_==='function')) return { uploads:uploads, prev:null };
+    toast('🔎 前回のデータを探しています…');
+    return _proofPrevData_(card).then(function(pv){ return { uploads:uploads, prev:pv }; }).catch(function(e){ return { uploads:uploads, prev:{ files:[], why:String(e&&e.message||e) } }; });
+  }).then(function(o2){
+    var uploads=o2.uploads, pv=o2.prev;
     // 3. ノートへ
     var who=(currentAuth&&currentAuth.userName)||'';
     var comment=(opts.text?String(opts.text)+'\n':'')+'📄 '+label+'を付けました（伝票 '+no+'）'+(uploads&&uploads.length?'／問い合わせの添付 '+uploads.length+' 件':'')+(fileUrl?'\n'+fileUrl:'');
-    if(card){ _lwAutoPost_(card, { kind:'作業伝票', comment:comment, fileIds:[fileId], uploads:uploads||[], category:opts.category||'' });
+    if(pv) comment+='\n'+(pv.files.length?'📎 前回のデータ（伝票 '+pv.from+' の'+pv.where+'）を付けました: '+pv.files.map(function(f){ return f.name; }).join('、')+'\nこれで校正を出してください':'⚠ 前回のデータが見つかりませんでした（'+(pv.why||'')+'）。探して校正BOX の「支給データ」に入れてください');
+    if(card){ _lwAutoPost_(card, { kind:'作業伝票', comment:comment, fileIds:[fileId].concat(pv&&pv.files?pv.files.map(function(f){ return f.id; }):[]), uploads:uploads||[], category:opts.category||'' });
       card.versions=card.versions||[]; card.versions.push({ id:'VER'+Date.now(), fileName:no+'_'+label+'.pdf', kind:'instruction', round:card._proofRound||1, subVersion:1, uploadedAt:new Date().toISOString(), driveFileId:fileId, driveUrl:fileUrl, feedback:'【'+(who||'社内')+'】\n'+label+'をノートへ送りました', annotations:[], manual:true });
       card.lastMoveAt=new Date().toISOString(); try{ saveDB(); }catch(e){} try{ renderProofingList(); }catch(e){}
       toast('📨 '+label+'をノートへ送りました（校正BOX のカードにも記録）'); return true; }
