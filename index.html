@@ -22329,7 +22329,7 @@ function _lwAutoPost_(p, o){
   window._lwQ_[p.id]=q.then(function(){
     var title=(((p.fmNo?p.fmNo+' ':'')+(p.custName?p.custName+' ':'')+(p.prodName||'')).trim())||'校正';
     var data={ action:'lwSyncInsert', postId:(p.lwNote&&p.lwNote.postId)||'', groupId:(p.lwNote&&p.lwNote.groupId)||'', title:p.lwNote?'':title, kind:o.kind||'',
-      comment:(o.comment?String(o.comment)+'\n':'')+'🔗 Tokiwa Hub で詳細: '+_hubLink_('proof', p.id), by:who, fileIds:(o.fileIds||[]).filter(Boolean),
+      comment:(o.comment?String(o.comment)+'\n':'')+'🔗 Tokiwa Hub で詳細: '+_hubLink_('proof', p.id), by:who, fileIds:(o.fileIds||[]).filter(Boolean), uploads:o.uploads||[],
       mailSubject:o.mailSubject||'', mailFrom:o.mailFrom||'', mailBody:o.mailBody||'', notify:true };
     return _lwGas_(data).then(function(r){
       if(r && !r.success && /lw_sync_not_setup|unknown_action/.test(String(r.error||''))){ window._lwSyncOff_=true; return; }
@@ -22474,7 +22474,8 @@ function _lwSyncStart_(){
 //   受注登録の「📨 ノートへ送る」→ 指示書（sagyo.html）を裏で描いて PDF にし（Drive の案件フォルダ 06_指示書。無ければ校正カードのフォルダ）、
 //   その伝票の校正BOXカードにつながる LINE WORKS のノートへ添付して書き込む（カードが無ければメディア部に新しくノートを作り、伝票番号で覚える）
 //   データ（入稿データ）は Drive の整備ができてから足す
-window._sagyoToLw_ = function(no, type){
+window._sagyoToLw_ = function(no, type, opts){   // REPEAT-JUDGE-1: opts={ text: ノートに足す文, inq: 問い合わせID（その添付もノートに貼る） }
+  opts=opts||{};
   no=String(no||'').trim(); type=(type==='seizo')?'seizo':'gaichu'; var label=(type==='seizo')?'製造指示書':'外注指示書';
   if(!no){ alert('伝票番号がありません'); return Promise.resolve(false); }
   if(!(typeof currentAuth!=='undefined' && currentAuth && currentAuth.loggedIn)){ alert('Hub にログインしてから送ってください'); return Promise.resolve(false); }
@@ -22499,17 +22500,23 @@ window._sagyoToLw_ = function(no, type){
         return callCloudAPI('saveHtmlAsPdf',{},{ folderId:folderId, name:no+'_'+label+'_'+new Date().toISOString().slice(0,10), html:html }); })
       .then(function(r){ if(!r||!r.success) throw new Error((r&&r.error)||'PDF にできませんでした'); fileId=r.fileId; fileUrl=r.url||''; });
   }).then(function(){
+    // REPEAT-JUDGE-1: 問い合わせの添付（原稿・FAX など）も取り出してノートに貼る（1 つ 15MB・最大 6 件）
+    var inq=opts.inq?(DB.inquiries||[]).find(function(x){ return x && x.id===opts.inq; }):null; if(!inq) return [];
+    var atts=((typeof _inqAttachLite_==='function')?_inqAttachLite_(inq):(inq.attachments||[])).slice(0,6); toast('📎 問い合わせの添付を取り出しています…（'+atts.length+' 件）');
+    return atts.reduce(function(p,a,i){ return p.then(function(out){ var nm=String(a.name||a.filename||'').replace(/^.*\//,'')||('添付'+(i+1));
+      return callCloudAPI('comAttachmentGet',{},{ id:inq.id, name:nm, idx:i }).then(function(r){ if(r&&r.success&&r.base64) out.push({ name:r.name||nm, type:r.mime||'application/octet-stream', b64:r.base64 }); return out; }).catch(function(){ return out; }); }); }, Promise.resolve([]));
+  }).then(function(uploads){
     // 3. ノートへ
     var who=(currentAuth&&currentAuth.userName)||'';
-    var comment='📄 '+label+'を付けました（伝票 '+no+'）'+(fileUrl?'\n'+fileUrl:'');
-    if(card){ _lwAutoPost_(card, { kind:'作業伝票', comment:comment, fileIds:[fileId] });
+    var comment=(opts.text?String(opts.text)+'\n':'')+'📄 '+label+'を付けました（伝票 '+no+'）'+(uploads&&uploads.length?'／問い合わせの添付 '+uploads.length+' 件':'')+(fileUrl?'\n'+fileUrl:'');
+    if(card){ _lwAutoPost_(card, { kind:'作業伝票', comment:comment, fileIds:[fileId], uploads:uploads||[] });
       card.versions=card.versions||[]; card.versions.push({ id:'VER'+Date.now(), fileName:no+'_'+label+'.pdf', kind:'instruction', round:card._proofRound||1, subVersion:1, uploadedAt:new Date().toISOString(), driveFileId:fileId, driveUrl:fileUrl, feedback:'【'+(who||'社内')+'】\n'+label+'をノートへ送りました', annotations:[], manual:true });
       card.lastMoveAt=new Date().toISOString(); try{ saveDB(); }catch(e){} try{ renderProofingList(); }catch(e){}
       toast('📨 '+label+'をノートへ送りました（校正BOX のカードにも記録）'); return true; }
     DB.lwSlipNotes=DB.lwSlipNotes||{}; var m=DB.lwSlipNotes[no]||{};
     var pj=(DB.projects||[]).find(function(p){ return p && p.fm && String(p.fm['fm-denpyo']||'')===no; });
     var title=(no+' '+((pj&&pj.cust)||'')+' '+((pj&&pj.item)||'')).trim();
-    return _lwGas_({ action:'lwSyncInsert', postId:m.postId||'', groupId:m.groupId||'', title:m.postId?'':title, kind:'作業伝票', comment:comment+'\n🔗 Tokiwa Hub: '+_hubLink_('case', no), by:who, fileIds:[fileId], notify:true })
+    return _lwGas_({ action:'lwSyncInsert', postId:m.postId||'', groupId:m.groupId||'', title:m.postId?'':title, kind:'作業伝票', comment:comment+'\n🔗 Tokiwa Hub: '+_hubLink_('case', no), by:who, fileIds:[fileId], uploads:uploads||[], notify:true })
       .then(function(r){ if(!r||!r.success) throw new Error((r&&r.error)||'ノートに書けませんでした'); DB.lwSlipNotes[no]={ postId:String(r.postId||m.postId||''), groupId:r.groupId||m.groupId||'', at:new Date().toISOString() }; try{ saveDB(); }catch(e){} toast('📨 '+label+'をノートへ送りました（'+title+'）'); return true; });
   }).catch(function(e){ try{ fr.remove(); }catch(x){} alert('ノートへ送れませんでした: '+String(e&&e.message||e)); return false; });
 };

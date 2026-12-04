@@ -3414,13 +3414,15 @@ html body :is(div,section,article,aside,form,fieldset,details):is(:has(> table),
     else DTPを送る();
   });
   window.DTP保存のあと = function () {
-    if (!現在 || $('dtp-yn').value !== '有') return;
+    if (!現在) return;
+    if ($('dtp-yn').value !== '有') { try { if (window.AIノートを送る) window.AIノートを送る(String(現在.fields['伝票番号'] || '')); } catch (e) {} return; }   // REPEAT-JUDGE-1: DTP 無でもノートで依頼
     var no = String(現在.fields['伝票番号'] || ''); if (!no) return;
     var m = DTP記録()[no] || {}, note = $('dtp-note').value.trim();
     if (!m.at || m.dtp !== '有' || (m.note || '') !== note) $('dtp-msg').textContent = DTP送信(現在.fields, '有', note);
     try { new BroadcastChannel('tokiwa-hub-tools').postMessage({ type: 'dtp-open', 伝票番号: no }); } catch (e) {}   // Hub で校正BOX のカードを開く
     // AI-KIHYO-14: AI が DTP を「有」にした伝票は、保存して校正BOX に入ったあと、続けて LINE WORKS のノートへ指示書を送る（1 回だけ）
-    if (window.AI起票 && window.AI起票.自動ノート) { window.AI起票.自動ノート = false;
+    if (window.AI起票 && window.AI起票.ノート依頼 && window.AIノートを送る) { window.AIノートを送る(no); }   // REPEAT-JUDGE-1: 判定と問い合わせの添付も一緒に
+    else if (window.AI起票 && window.AI起票.自動ノート) { window.AI起票.自動ノート = false;
       var sz = String(($('f-seizo') || {}).value || ''), t = (sz === '完全外製' || sz === '部分外製' || sz === '分離外製') ? 'gaichu' : 'seizo';
       setTimeout(function () { try { if (window.parent && window.parent !== window && typeof window.parent._sagyoToLw_ === 'function') window.parent._sagyoToLw_(no, t); } catch (e) {} }, 1500); }
   };
@@ -4687,7 +4689,10 @@ html body :is(div,section,article,aside,form,fieldset,details):is(:has(> table),
     p.then(function (r) {
       var n2 = String(r.record.fields['伝票番号'] || r.record.fields['見積番号'] || '');
       受け取る(r, '🤖 ' + how + 'で' + 作成した文(種別) + n2 + (src ? '（元 ' + (src['伝票番号'] || src['見積番号']) + '）' : ''), Date.now() - t0);
-      setTimeout(function () { AIの値を入れる(o, !src, ロット, src); if (自動) setTimeout(function () { AIで保存(o, src, how, n2); }, 900); }, 400);
+      AI起票.how = how; AI起票.元番号 = src ? String(src['伝票番号'] || src['見積番号'] || '') : ''; AI起票.ノート依頼 = !!(自動 && 問い合わせ予約 && 種別 === '受注');   // REPEAT-JUDGE-1
+      setTimeout(function () { AIの値を入れる(o, !src, ロット, src);
+        var 判 = src ? (状態(stat.textContent + '　🤖 仕様・版下の変更を判定しています…', 'ok'), AI変更判定(o, (現在 && 現在.fields) || {}).then(function (d) { var tx = AI判定を入れる(d); 状態(String(stat.textContent).replace(/　🤖 仕様・版下の変更を判定しています…/, '') + '　🤖 ' + tx, 'ok'); }).catch(function (e) { console.warn('[REPEAT-JUDGE-1]', e); 状態(String(stat.textContent).replace(/　🤖 仕様・版下の変更を判定しています…/, '') + '　⚠ 仕様・版下の判定ができませんでした（' + String(e.message || e).slice(0, 60) + '）。欄を確かめてください', 'err'); })) : Promise.resolve();
+        判.then(function () { if (自動) setTimeout(function () { AIで保存(o, src, how, n2); }, 600); }); }, 400);
       // PARK-1: 預かり中の見積書に合うものがないか、Hub 本体に確かめてもらう（問い合わせから来ていない起票でも）
       try { if (!問い合わせ予約 && window.parent && window.parent !== window && window.parent._inqParkedCheck_) window.parent._inqParkedCheck_({ no: n2, cust: o.得意先 || '', item: o.品名 || '' }); } catch (e) {}
       // AI-KIHYO-3: 問い合わせから来たら、メールをこの伝票に結ぶ（添付は案件フォルダへ・振り分け済み・受注なら「受注に進んだ」）
@@ -4707,7 +4712,7 @@ html body :is(div,section,article,aside,form,fieldset,details):is(:has(> table),
     if (止める.length) { 状態('🤖 ' + 番号 + ' を起票しました。保存はしていません（' + 止める.join('・') + '）。欄を確かめて「保存」を押してください', 'err'); return; }
     if (!現在) { 状態('🤖 起票した伝票を開けませんでした。保存はしていません', 'err'); return; }
     var 差 = 関連会社の差を絞る(変更分()), n = Object.keys(差).length;
-    if (!n) { 状態('🤖 ' + how + 'で ' + 番号 + ' を起票しました（元のままで、直す欄はありませんでした）', 'ok'); return; }
+    if (!n) { 状態('🤖 ' + how + 'で ' + 番号 + ' を起票しました（元のままで、直す欄はありませんでした）', 'ok'); try { if (window.DTP保存のあと) window.DTP保存のあと(); } catch (e) {} return; }
     var 元 = {};
     Object.keys(TO_FM).forEach(function (id) { var col = TO_FM[id]; if (col in 差) { var el = document.getElementById(id); 元[col] = 日付欄か(el) ? FMの日付へ(読込時[id] || '') : (読込時[id] || ''); } });
     保存を送る(差, 元, false);
@@ -4716,9 +4721,63 @@ html body :is(div,section,article,aside,form,fieldset,details):is(:has(> table),
       if (/項目を保存しました/.test(tx)) { clearInterval(t); 状態('🤖 ' + how + 'で ' + 番号 + ' を起票・保存しました（元 ' + 元番号 + '）。' + tx + '。間違いがあれば直して「保存」', 'ok'); }
       else if (!/保存中/.test(tx) || 待 > 60) clearInterval(t); }, 500);   // 失敗・衝突のときは 保存を送る の文をそのまま残す
   }
+  // ═══ REPEAT-JUDGE-1（12/4 本多さん「リピートなら、仕様と版下に変更があるか判断。できたらノートの下書きを作り、添付と一緒にノートに貼って依頼」）═══
+  //   元にした伝票（起票直後は元の写し）の作り方の欄と、今回の依頼（原文＋読み取った仕様）を AI（claudeText）に比べさせ、
+  //   仕様変更・版下変更 を 有／無 で欄に入れる。版下が「有」なら DTP 有（校正BOX → ノート）。判定はノートにも書く
+  function AI頼む(prompt, max) {
+    var u = new URL(AI_GAS_URL); u.searchParams.set('action', 'claudeText'); u.searchParams.set('apiKey', AI_GAS_KEY);
+    return fetch(u.toString(), { method: 'POST', redirect: 'follow', body: JSON.stringify({ prompt: prompt, maxTokens: max || 1200 }) }).then(function (r) { return r.json(); })
+      .then(function (j) { if (!j || !j.success) throw new Error((j && j.error) || '応答なし'); return String(j.text || j.reply || ''); });
+  }
+  function AI変更判定(o, f) {
+    f = f || {};
+    var keys = Object.keys(f).filter(function (k) { var v = String(f[k] == null ? '' : f[k]).trim(); return v && /用紙|紙|サイズ|寸法|判型|色|刷|加工|製本|頁|ページ|折|綴|穴|箔|ＰＰ|PP|仕様|備考|内装|製品名|版|面付|断裁|梱包/.test(k) && !/変更|起票日|納品日|番号|コード|金額|単価|原価|売価|ID$|区分$/.test(k); }).slice(0, 60);
+    var 前 = keys.map(function (k) { return k + ': ' + String(f[k]).replace(/\s+/g, ' ').slice(0, 160); }).join('\n');
+    var prompt = '印刷会社です。前回と同じものの再注文（リピート）として起票しました。前回の伝票の内容と今回の依頼を比べて、作り方が変わるかを判定し、JSON だけを返してください（説明文は書かない）。\n'
+      + '{"仕様変更":"有|無|不明","仕様の変更点":["…"],"版下変更":"有|無|不明","版下の変更点":["…"],"根拠":"…"}\n'
+      + '・仕様変更＝用紙・サイズ・色数・加工・製本・ページ数・折り・梱包など、作り方の違い。数量・納期・単価だけの違いは仕様変更ではない\n'
+      + '・版下変更＝文字・写真・デザインの修正、新しい原稿やデータの支給、日付・回数・名前・住所などの差し替え\n'
+      + '・「前回通り」「前回と同じ」「増刷」「リピート」とだけ書いてあれば 無。依頼に書いていないことは推測しない。迷うときは 不明\n'
+      + '・変更点は 1 つ 40 字まで、短く具体的に（例: 「日付を 2027 年 1 月に」「用紙をマットコート 110k に」）\n\n'
+      + '【前回の伝票】\n' + (前 || '（項目なし）') + '\n\n【今回の依頼（読み取り）】\n品名: ' + (o.品名 || '') + '\n仕様: ' + (o.仕様 || '') + '\n数量: ' + (o.数量 || '') + (o.単位 || '') + '\n\n【今回の依頼（原文）】\n' + String(AI起票.原文 || '').slice(0, 6000);
+    return AI頼む(prompt, 1200).then(function (t) {
+      var m = /\{[\s\S]*\}/.exec(t); if (!m) throw new Error('判定を読めませんでした');
+      var j = JSON.parse(m[0]); var yn = function (v) { v = String(v || ''); return /有/.test(v) ? '有' : /無/.test(v) ? '無' : '不明'; };
+      return { 仕様変更: yn(j['仕様変更']), 仕様の変更点: (j['仕様の変更点'] || []).map(String).slice(0, 8), 版下変更: yn(j['版下変更']), 版下の変更点: (j['版下の変更点'] || []).map(String).slice(0, 8), 根拠: String(j['根拠'] || '').slice(0, 200) };
+    });
+  }
+  function AI判定を入れる(d) {
+    AI起票.判定 = d; if (!d) return '';
+    var set = function (id, v) { var el = $(id); if (!el || v === '不明') return; if (String(el.value) === v) return; el.value = v; el.dispatchEvent(new Event('input', { bubbles: true })); el.dispatchEvent(new Event('change', { bubbles: true })); el.style.outline = '2px solid #f59e0b'; };
+    set('f-specchg', d.仕様変更);
+    set('f-platechg', d.版下変更);
+    if (d.版下変更 === '有' && $('dtp-yn') && $('dtp-yn').value !== '有') {
+      $('dtp-yn').value = '有'; Array.prototype.forEach.call(document.querySelectorAll('input[name="dtp-yn-r"]'), function (r) { r.checked = (r.value === '有'); });
+      AI起票.自動ノート = true; AI起票.DTP自動 = true;
+    }
+    if (d.版下変更 === '無' && AI起票.DTP自動 && $('dtp-yn')) {   // 言葉だけで DTP 有にしていたが、AI が「版下は変わらない」と判定した
+      $('dtp-yn').value = '無'; Array.prototype.forEach.call(document.querySelectorAll('input[name="dtp-yn-r"]'), function (r) { r.checked = (r.value === '無'); });
+      if ($('dtp-note')) $('dtp-note').value = ''; AI起票.DTP自動 = false; AI起票.自動ノート = false;
+    }
+    if (d.版下変更 === '有' && $('dtp-note')) { var 点 = d.版下の変更点.join('\n'); if (点 && String($('dtp-note').value || '').indexOf(点) < 0) $('dtp-note').value = (点 + '\n' + String($('dtp-note').value || '')).trim(); }
+    return AI判定の文(d);
+  }
+  function AI判定の文(d) {
+    if (!d) return '';
+    return '仕様変更: ' + d.仕様変更 + (d.仕様の変更点.length ? '（' + d.仕様の変更点.join('／') + '）' : '') + '　版下変更: ' + d.版下変更 + (d.版下の変更点.length ? '（' + d.版下の変更点.join('／') + '）' : '');
+  }
+  // 保存のあと: 問い合わせから AI で起こした伝票は、指示書 PDF ＋ 問い合わせの添付 ＋ 判定 を LINE WORKS のノートに貼って依頼（1 回だけ）
+  window.AIノートを送る = function (no) {
+    if (!AI起票.ノート依頼 || !no) return false; AI起票.ノート依頼 = false; AI起票.自動ノート = false;
+    var sz = String(($('f-seizo') || {}).value || ''), t = (sz === '完全外製' || sz === '部分外製' || sz === '分離外製') ? 'gaichu' : 'seizo';
+    var d = AI起票.判定, 元 = AI起票.元番号 || '';
+    var 文 = ['🤖 ' + (AI起票.how || '') + 'で起票しました' + (元 ? '（元 ' + 元 + '）' : ''), d ? AI判定の文(d) : '', d && d.根拠 ? '判定の根拠: ' + d.根拠 : '', 'ご対応をお願いします'].filter(Boolean).join('\n');
+    setTimeout(function () { try { if (window.parent && window.parent !== window && typeof window.parent._sagyoToLw_ === 'function') window.parent._sagyoToLw_(no, t, { text: 文, inq: 問い合わせ予約 || '' }); } catch (e) {} }, 1500);
+    return true;
+  };
   // 読み取った値を欄に入れる（変わった欄は「保存」で FileMaker に書かれる）。得意先は新規のときだけ
   function AIの値を入れる(o, 新規, ロット, 元) {
-    var 入れた = []; AI起票.回変更 = '';
+    var 入れた = []; AI起票.回変更 = ''; AI起票.DTP自動 = false; AI起票.判定 = null;
     var put = function (id, v, 名) { var el = $(id); if (!el || v == null || v === '') return; v = String(v); if (String(el.value) === v) return; el.value = v; el.dispatchEvent(new Event('input', { bubbles: true })); el.dispatchEvent(new Event('change', { bubbles: true })); el.style.outline = '2px solid #f59e0b'; 入れた.push(名); };
     // AI-KIHYO-8: ユーザー名は ㈱・株式会社 の有無だけの違いなら元の書き方のまま。数量は Hub の「数量」＝ロット契約単位にも入れ、注残数も合わせる
     var 社名 = function (x) { return String(x || '').normalize('NFKC').toLowerCase().replace(/株式会社|有限会社|合同会社|\(株\)|\(有\)|様|御中/g, '').replace(/[\s　・()（）]/g, ''); };
@@ -4755,7 +4814,7 @@ html body :is(div,section,article,aside,form,fieldset,details):is(:has(> table),
         $('dtp-yn').value = '有'; Array.prototype.forEach.call(document.querySelectorAll('input[name="dtp-yn-r"]'), function (r) { r.checked = (r.value === '有'); });
         if ($('dtp-note') && !String($('dtp-note').value || '').trim()) $('dtp-note').value = メモ;
         $('dtp-msg').textContent = '🤖 修正の指示があるので DTP を「有」にしました。保存すると校正BOX → ノートへ入ります';
-        AI起票.自動ノート = true; 入れた.push('DTP 有（校正の内容）');
+        AI起票.自動ノート = true; AI起票.DTP自動 = true; 入れた.push('DTP 有（校正の内容）');
       }
     } catch (e) { console.warn('[AI-KIHYO-14]', e); }
     状態(stat.textContent + (入れた.length ? '　AI が入れた欄: ' + 入れた.join('・') + '（オレンジ枠）。仕様「' + (o.仕様 || '—') + '」を確かめて保存' : '　仕様「' + (o.仕様 || '—') + '」を確かめて保存'), 'ok');
