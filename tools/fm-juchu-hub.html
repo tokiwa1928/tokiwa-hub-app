@@ -4665,9 +4665,10 @@ html body :is(div,section,article,aside,form,fieldset,details):is(:has(> table),
         + (c.length ? '<table style="width:100%;border-collapse:collapse;font-size:12px;margin-top:4px"><tr style="background:#f1f5f9"><th></th><th style="text-align:left;padding:2px 6px">伝票</th><th style="text-align:left;padding:2px 6px">段階</th><th style="text-align:left;padding:2px 6px">起票日</th><th style="text-align:left;padding:2px 6px">ユーザー</th><th style="text-align:left;padding:2px 6px">製品名</th><th style="padding:2px 6px">数量</th><th style="text-align:left;padding:2px 6px">合ったところ</th></tr>'
           + c.map(function (x, i) { return '<tr style="border-bottom:1px solid #f1f5f9"><td style="padding:2px 6px"><input type="radio" name="aik-src-' + k + '" value="' + i + '"' + (i === 既定 ? ' checked' : '') + '></td><td style="padding:2px 6px"><b>' + e(x['伝票番号'] || x['見積番号']) + '</b></td><td style="padding:2px 6px">' + e(x['案件区分']) + '</td><td style="padding:2px 6px">' + e(x['起票日']) + '</td><td style="padding:2px 6px">' + e(x['ユーザー名']) + '</td><td style="padding:2px 6px">' + e(x['製品名']) + '</td><td style="padding:2px 6px;text-align:right">' + e(x['合計数1']) + '</td><td style="padding:2px 6px;color:#475569">' + e(x.わけ) + ' <b style="color:' + (x.段 === 1 ? '#166534' : x.段 === 2 ? '#1d4ed8' : '#92400e') + '">' + (x.段 === 1 ? '①' : x.段 === 2 ? '②' : '③') + AI段[x.段] + '</b></td></tr>'; }).join('')
           + '<tr><td style="padding:2px 6px"><input type="radio" name="aik-src-' + k + '" value="-1"' + (既定 < 0 ? ' checked' : '') + '></td><td colspan="7" style="padding:2px 6px;color:#475569">どれも使わず、新しく起こす</td></tr></table>' : '')
-        + '<div style="margin-top:6px"><button data-k="' + k + '" class="aik-make" style="padding:4px 14px;background:#166534;color:#fff;border:0;border-radius:4px">この内容で' + 起こす種別 + 'を起こす' + (AI自動保存() ? '（保存まで）' : '') + '</button></div></div>';
+        + '<div style="margin-top:6px;display:flex;gap:6px"><button data-k="' + k + '" class="aik-test" style="padding:4px 14px;background:#fff;color:#5b21b6;border:1px solid #5b21b6;border-radius:4px;font-weight:700" title="FileMaker にもノートにも書かずに、どうなるかだけ見る">🧪 テスト（起票しない）</button><button data-k="' + k + '" class="aik-make" style="padding:4px 14px;background:#166534;color:#fff;border:0;border-radius:4px">この内容で' + 起こす種別 + 'を起こす' + (AI自動保存() ? '（保存まで）' : '') + '</button></div></div>';
     }).join('') || '<div style="color:#b91c1c;margin-top:6px">注文を読み取れませんでした。文を見直してください</div>';
     Array.prototype.forEach.call(document.querySelectorAll('.aik-make'), function (b) { b.onclick = function () { AIで起こす(Number(b.getAttribute('data-k'))); }; });
+    Array.prototype.forEach.call(document.querySelectorAll('.aik-test'), function (b) { b.onclick = function () { AIでテスト(Number(b.getAttribute('data-k'))); }; });
   }
   function AIで起こす(k) {
     var row = AI起票.行[k]; if (!row) return;
@@ -4766,12 +4767,65 @@ html body :is(div,section,article,aside,form,fieldset,details):is(:has(> table),
     if (!d) return '';
     return '仕様変更: ' + d.仕様変更 + (d.仕様の変更点.length ? '（' + d.仕様の変更点.join('／') + '）' : '') + '　版下変更: ' + d.版下変更 + (d.版下の変更点.length ? '（' + d.版下の変更点.join('／') + '）' : '');
   }
+  function AIノートの文(how, 元, d) {
+    return ['🤖 ' + (how || '') + 'で起票しました' + (元 ? '（元 ' + 元 + '）' : ''), d ? AI判定の文(d) : '', d && d.根拠 ? '判定の根拠: ' + d.根拠 : '', 'ご対応をお願いします'].filter(Boolean).join('\n');
+  }
+  // ═══ AITEST-1（12/4 本多さん「わからなくなるので、テストで試せるようにしてほしい」）═══
+  //   読み取り → リピート探し → 仕様・版下の判定 → ノートの文 まで、本番と同じ考え方で進めて「こうなります」を見せるだけ。
+  //   FileMaker に伝票は作らない・保存しない・ノートにも送らない（元の伝票を読むだけ）。よければ「本番で起こす」
+  var AIテスト = false; try { AIテスト = new URLSearchParams(location.search).get('test') === '1'; } catch (e) {}
+  function AIでテスト(k) {
+    var row = AI起票.行[k]; if (!row) return;
+    var sel = document.querySelector('input[name="aik-src-' + k + '"]:checked'), i = sel ? Number(sel.value) : -1;
+    var src = i >= 0 ? row.候補[i] : null, o = row.依頼;
+    var how = !src ? '新規' : src.段 === 1 ? 'リピート' : src.段 === 2 ? '同じ商品を流用' : '近いものを流用';
+    var ロット = src && src.段 === 1 ? 'リピート' : '新規', 元番号 = src ? String(src['伝票番号'] || src['見積番号'] || '') : '';
+    var e = function (s) { return String(s == null ? '' : s).replace(/[&<>"]/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]; }); };
+    var old = $('fm-ai-test'); if (old) old.remove();
+    var m = document.createElement('div'); m.id = 'fm-ai-test'; m.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,.45);z-index:10001;display:flex;align-items:flex-start;justify-content:center;overflow:auto;padding:24px';
+    m.innerHTML = '<div style="background:#fff;border-radius:10px;max-width:860px;width:100%;padding:16px 20px;font-size:13px;line-height:1.6"><div style="font-size:16px;font-weight:800;margin-bottom:6px">🧪 テスト（FileMaker にもノートにも書きません）</div><div id="aitest-body">考えています…（元の伝票を読む → 仕様・版下を判定）</div></div>';
+    document.body.appendChild(m);
+    var 止める = [];
+    if (!String(o.品名 || '').trim()) 止める.push('品名が読めない');
+    if (!(Number(o.数量) > 0)) 止める.push('数量が読めない');
+    if (!src) 止める.push('元にする伝票が無い（仕様が空）');
+    var 添付 = []; try { var P = window.parent; var inq = 問い合わせ予約 && P && P.DB ? (P.DB.inquiries || []).find(function (x) { return x && x.id === 問い合わせ予約; }) : null;
+      if (inq) 添付 = ((typeof P._inqAttachLite_ === 'function') ? P._inqAttachLite_(inq) : (inq.attachments || [])).slice(0, 6).map(function (a) { return String(a.name || a.filename || '').replace(/^.*\//, ''); }); } catch (x) {}
+    var 元を読む = src && src.recordId ? 呼ぶ('画面_全項目', [src.recordId]).then(function (r) { return r.fields || {}; }) : Promise.resolve(null);
+    元を読む.then(function (f) {
+      if (!f) return { f: null, d: null };
+      return AI変更判定(o, f).then(function (d) { return { f: f, d: d }; }).catch(function (x) { return { f: f, d: null, err: String(x.message || x) }; });
+    }).catch(function (x) { return { f: null, d: null, err: '元の伝票を読めません: ' + String(x.message || x) }; }).then(function (res) {
+      var d = res.d, f = res.f || {};
+      var 原 = String(AI起票.原文 || ''), 指示語 = /修正|訂正|変更|差し?替|赤字|追加|削除|直し|校正|改訂|新しい原稿|原稿|開催なし|実施なし|中止/;
+      var DTP = d ? (d.版下変更 === '有' ? '有（版下に変更あり → 校正BOX へ）' : d.版下変更 === '無' ? '無' : (指示語.test(原) ? '有（依頼に修正の言葉あり）' : '無')) : (指示語.test(原) ? '有（依頼に修正の言葉あり）' : '無');
+      var 行 = function (k2, v) { return '<tr><th style="text-align:left;vertical-align:top;padding:3px 10px 3px 0;color:#475569;white-space:nowrap;font-weight:600">' + e(k2) + '</th><td style="padding:3px 0">' + v + '</td></tr>'; };
+      var 欄 = [['品名', o.品名], ['数量', o.数量 ? o.数量 + (o.単位 || '') : ''], ['単価', Number(o.単価) > 0 ? o.単価 : '（元の伝票のまま ' + e(f['売価単価'] || '') + '）'], ['納期', o.納期], ['ロット区分', ロット], ['前回伝票番号', 元番号], ['前回起票日', src ? src['起票日'] : '']].filter(function (x) { return x[1]; }).map(function (x) { return e(x[0]) + '：<b>' + e(x[1]) + '</b>'; }).join('　');
+      var 判 = d ? '<b>仕様変更: ' + e(d.仕様変更) + '</b>' + (d.仕様の変更点.length ? '（' + e(d.仕様の変更点.join('／')) + '）' : '') + '<br><b>版下変更: ' + e(d.版下変更) + '</b>' + (d.版下の変更点.length ? '（' + e(d.版下の変更点.join('／')) + '）' : '') + (d.根拠 ? '<br><span style="color:#64748b">根拠: ' + e(d.根拠) + '</span>' : '')
+        : (src ? '<span style="color:#b91c1c">判定できませんでした' + (res.err ? '（' + e(res.err.slice(0, 120)) + '）' : '') + '</span>' : '<span style="color:#64748b">元の伝票が無いので判定しません（新規）</span>');
+      var 元の中身 = src ? Object.keys(f).filter(function (k2) { return /用紙|サイズ|色|加工|製本|備考|仕様/.test(k2) && String(f[k2] || '').trim(); }).slice(0, 12).map(function (k2) { return e(k2) + ': ' + e(String(f[k2]).slice(0, 60)); }).join('<br>') : '';
+      $('aitest-body').innerHTML = '<table style="border-collapse:collapse;width:100%">'
+        + 行('依頼の読み取り', ['得意先', 'ユーザー', '品名', '仕様', '数量', '単位', '単価', '納期'].filter(function (x) { return o[x]; }).map(function (x) { return e(x) + '：<b>' + e(o[x]) + '</b>'; }).join('　'))
+        + 行('元にする伝票', src ? '<b>' + e(元番号) + '</b>（' + e(how) + '）' + e(src['起票日'] || '') + ' ' + e(src['ユーザー名'] || '') + ' ' + e(src['製品名'] || '') : '<b>なし → 新規</b>')
+        + (元の中身 ? 行('元の作り方', '<span style="font-size:12px">' + 元の中身 + '</span>') : '')
+        + 行('欄に入る値', 欄)
+        + 行('仕様・版下の判定', 判)
+        + 行('DTP', e(DTP))
+        + 行('保存', 止める.length ? '<span style="color:#b91c1c;font-weight:700">保存しないで止まります（' + e(止める.join('・')) + '）</span>' : '保存まで進みます')
+        + 行('ノートに書く文', '<pre style="white-space:pre-wrap;background:#f8fafc;border:1px solid #e2e8f0;border-radius:6px;padding:6px 8px;margin:0;font-family:inherit">' + e(AIノートの文(how, 元番号, d)) + '\n📄 製造指示書を付けました（伝票 新しい番号）' + '</pre>')
+        + 行('ノートに貼るもの', '製造指示書の PDF' + (添付.length ? '・問い合わせの添付 ' + 添付.length + ' 件（' + e(添付.join('、')) + '）' : (問い合わせ予約 ? '（問い合わせに添付なし）' : '（問い合わせから来ていないので添付なし）')))
+        + '</table><div style="margin-top:12px;display:flex;gap:8px;justify-content:flex-end">'
+        + '<button id="aitest-close" style="padding:6px 14px;border:1px solid #94a3b8;background:#fff;border-radius:6px">閉じる</button>'
+        + '<button id="aitest-go" style="padding:6px 14px;background:#166534;color:#fff;border:0;border-radius:6px;font-weight:700">この内容で本番で起こす</button></div>';
+      $('aitest-close').onclick = function () { m.remove(); };
+      $('aitest-go').onclick = function () { if (!confirm('本番です。FileMaker に伝票を作り、' + (問い合わせ予約 ? '保存のあとノートに送ります。' : '欄に値を入れます。') + '続けますか？')) return; m.remove(); AIで起こす(k); };
+    });
+  }
   // 保存のあと: 問い合わせから AI で起こした伝票は、指示書 PDF ＋ 問い合わせの添付 ＋ 判定 を LINE WORKS のノートに貼って依頼（1 回だけ）
   window.AIノートを送る = function (no) {
     if (!AI起票.ノート依頼 || !no) return false; AI起票.ノート依頼 = false; AI起票.自動ノート = false;
     var sz = String(($('f-seizo') || {}).value || ''), t = (sz === '完全外製' || sz === '部分外製' || sz === '分離外製') ? 'gaichu' : 'seizo';
-    var d = AI起票.判定, 元 = AI起票.元番号 || '';
-    var 文 = ['🤖 ' + (AI起票.how || '') + 'で起票しました' + (元 ? '（元 ' + 元 + '）' : ''), d ? AI判定の文(d) : '', d && d.根拠 ? '判定の根拠: ' + d.根拠 : '', 'ご対応をお願いします'].filter(Boolean).join('\n');
+    var 文 = AIノートの文(AI起票.how, AI起票.元番号, AI起票.判定);
     setTimeout(function () { try { if (window.parent && window.parent !== window && typeof window.parent._sagyoToLw_ === 'function') window.parent._sagyoToLw_(no, t, { text: 文, inq: 問い合わせ予約 || '' }); } catch (e) {} }, 1500);
     return true;
   };
@@ -4828,11 +4882,12 @@ html body :is(div,section,article,aside,form,fieldset,details):is(:has(> table),
     if (!seed || !seed.text) { try { 状態('問い合わせの文を受け取れませんでした。問い合わせ管理から、もう一度「受注入力（AI）」を押してください', 'err'); } catch (e) {} return; }
     try { AI起票を開く(); $('aik-in').value = seed.text; if ($('aik-msg')) $('aik-msg').textContent = '問い合わせの文を入れました。伝票の一覧を待って、読み取りを始めます…'; } catch (e) {}
     var n = 0, t = setInterval(function () { n++; if (!索引 && n < 60) return; clearInterval(t); if (!$('fm-ai-kihyo')) AI起票を開く(); if (!String($('aik-in').value || '').trim()) $('aik-in').value = seed.text; $('aik-go').click();
-      if (!AIおまかせ) return;
+      if (!AIおまかせ && !AIテスト) return;
       // AI-KIHYO-9: 読み取りが終わったら、注文が 1 件なら一番上の候補でそのまま起こして保存まで。2 件以上は一覧で止めて人が選ぶ
       var w = 0, t2 = setInterval(function () { w++; var msg = String(($('aik-msg') || {}).textContent || '');
         if (/件を読み取りました/.test(msg)) { clearInterval(t2);
-          if (AI起票.行.length === 1) AIで起こす(0);
+          if (AIテスト) { AIでテスト(0); if (AI起票.行.length > 1) $('aik-msg').textContent = msg + '（' + AI起票.行.length + ' 件。1 件目をテストしました。ほかは「🧪 テスト」を押してください）'; }
+          else if (AI起票.行.length === 1) AIで起こす(0);
           else if (AI起票.行.length > 1) $('aik-msg').textContent = msg + '（' + AI起票.行.length + ' 件あるので、1 件ずつ「この内容で起こす（保存まで）」を押してください）';
         } else if ((!/読んでいます/.test(msg) && w > 4) || w > 120) clearInterval(t2); }, 500);
     }, 500);
