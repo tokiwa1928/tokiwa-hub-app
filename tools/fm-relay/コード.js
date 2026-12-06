@@ -1253,7 +1253,9 @@ function 先方売価_一覧() {
 }
 function 先方売価_書く(伝票番号, 会社, 単価, 金額, メモ) {
   var who = 画面_利用者_();
-  if (マスタ管理者.indexOf(String(who.email || '').toLowerCase()) < 0) throw new Error('参考価格（関連会社の売価）を直せるのは本多さん・福永さんだけです');   // SPLOCK-1（12/6） 伝票番号 = String(伝票番号 || '').trim(); if (!伝票番号) throw new Error('伝票番号が要ります');
+  // SPLOCK-1（12/6）: 直せるのは その関連会社（自社のアカウント）と 本多・福永。トキワ印刷（@tokiwap.co.jp）のほかの人は見るだけ
+  var em_ = String(who.email || '').toLowerCase();
+  if (/@tokiwap\.co\.jp$/.test(em_) && マスタ管理者.indexOf(em_) < 0) throw new Error('参考価格（関連会社の売価）を直せるのはその関連会社と本多さん・福永さんだけです'); 伝票番号 = String(伝票番号 || '').trim(); if (!伝票番号) throw new Error('伝票番号が要ります');
   var sh = 先方売価_帳簿_(); var v = sh.getDataRange().getValues(); var at = 0;
   for (var i = 1; i < v.length; i++) { if (String(v[i][0]) === 伝票番号 && String(v[i][1]) === String(会社 || '')) { at = i + 1; break; } }
   var n = function (x) { return (x === '' || x === null || x === undefined) ? '' : Number(String(x).replace(/,/g, '')); };
