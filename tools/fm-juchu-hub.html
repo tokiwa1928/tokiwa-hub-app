@@ -4553,21 +4553,25 @@ html body :is(div,section,article,aside,form,fieldset,details):is(:has(> table),
   var AI起票 = { 行: [] }; window.AI起票 = AI起票;   // AI-KIHYO-14: 保存のあと（別の場所）からも見る
   function AI文字(s) { return String(s == null ? '' : s).normalize('NFKC').toLowerCase().replace(/[\s　・,，、()（）「」『』【】\[\]"'_\-－ー]/g, ''); }
   function AIに読ませる(文) {
-    var prompt = '印刷会社の受注・見積の依頼です。次の文から、注文を 1 件ずつ取り出して JSON の配列だけを返してください（説明文は書かない）。\n'
-      + '各要素: {"得意先":"","ユーザー":"","品名":"","仕様":"","数量":0,"単位":"","単価":0,"納期":""}\n'
+    // BULK-1（12/6 本多さん「30 品目届いたときも対応できる？」）: 一度に出させると返事が長すぎて切れるので、15 件ずつ「何件目から」で分けて聞く
+    var 一回 = 15;
+    var 頼み文 = function (start) { return '印刷会社の受注・見積の依頼です。次の文から、注文を 1 件ずつ取り出して JSON だけを返してください（説明文は書かない）。\n'
+      + '形: {"全件数":注文の総数,"注文":[{"得意先":"","ユーザー":"","品名":"","仕様":"","数量":0,"単位":"","単価":0,"納期":""}, …]}\n'
+      + '・"注文" には、文の上から数えて ' + start + ' 件目から最大 ' + 一回 + ' 件だけを入れる（' + start + ' 件目が無ければ空の配列）。"全件数" はいつも文の注文の総数\n'
       + '・得意先＝注文してきた会社（印刷会社から見たお客様）。ユーザー＝その先の使う人・会社（エンドユーザー）。分からなければ空\n'
       + '・品名は「名刺（吉岡大輝）」のように、人名や版の違いも含めてそのまま\n'
       + '・仕様は「4/0 レーザーハイマット9」のような色数・用紙・加工をそのまま\n'
       + '・数量は数字だけ。単位は 枚・部・冊・箱 など。単価は書いてあれば 1 単位あたりの売価を数字だけ（無ければ 0）。納期は書いてあれば YYYY-MM-DD\n'
       + '・「村山印刷案件→井手精機」のように「A→B」「A経由B」と書いてあれば、A が得意先、B がユーザー\n'
       + '・表計算から貼った文はタブ区切りで、"" で囲まれた欄の中は改行を含む 1 つの欄\n'
-      + '・書いていないことは推測で埋めない\n\n文:\n' + String(文).slice(0, 8000);
+      + '・書いていないことは推測で埋めない。省略しない・「…」で切らない\n\n文:\n' + String(文).slice(0, 28000); };   // BULK-1: 30 品目でも入るように（前は 8000 字）
     // AI-KIHYO-6（11/5 本多さん「Team プランの $140 で Claude を先に」）: 読み取りは Claude を先に使い、だめなら Gemini（無料枠）
     var 頼む = function (action, body) { var u = new URL(AI_GAS_URL); u.searchParams.set('action', action); u.searchParams.set('apiKey', AI_GAS_KEY);
       return fetch(u.toString(), { method: 'POST', redirect: 'follow', body: JSON.stringify(body) }).then(function (r) { return r.json(); })
         .then(function (j) { if (!j || !j.success) throw new Error((j && j.error) || '応答なし'); return String(j.text || j.reply || ''); }); };
     var 無料枠切れ = function () { try { return Date.now() < Number(localStorage.getItem('gemini_quota_until') || 0); } catch (e) { return false; } };
-    return 頼む('claudeText', { prompt: prompt, maxTokens: 2000 })
+    var 一頁 = function (start) { var prompt = 頼み文(start);
+    return 頼む('claudeText', { prompt: prompt, maxTokens: 4000 })
       .catch(function (e1) { if (/daily_limit|ai_disabled/.test(String(e1.message))) throw e1; console.warn('[AI-KIHYO-6] Claude 不可 → Gemini', e1);
         if (無料枠切れ()) throw new Error('Claude: ' + String(e1.message).slice(0, 160) + ' ／ Gemini: 無料枠を今日は使い切りました');
         return 頼む('geminiSummary', { text: prompt }).catch(function (e2) {
@@ -4575,12 +4579,30 @@ html body :is(div,section,article,aside,form,fieldset,details):is(:has(> table),
           throw new Error('Claude: ' + String(e1.message).slice(0, 160) + ' ／ Gemini: ' + String(e2.message).slice(0, 120)); }); })
       .catch(function (e) { var m = String(e.message || e); if (/daily_limit/.test(m)) m = '今日の AI の上限に達しました（明日 0 時に戻ります）'; else if (/ai_disabled/.test(m)) m = 'AI が止められています（設定で AI_ENABLED）';
         else if (/credit balance/.test(m)) m = 'AI が使えません。Claude のクレジットが足りません（Hub の CLAUDE_API_KEY が $140 の付く組織のキーか確認）。Gemini も使えませんでした。' + m.slice(0, 200); throw new Error(m); })
-      .then(function (t) {
-        var a = t.indexOf('['), b = t.lastIndexOf(']');
-        if (a < 0 || b < a) throw new Error('AI の返事を読めませんでした: ' + t.slice(0, 120));
-        var arr = JSON.parse(t.slice(a, b + 1));
-        return (Array.isArray(arr) ? arr : []).filter(function (x) { return x && (x.品名 || x.ユーザー || x.得意先); });
+      .then(function (t) { return AI返事を読む(t); }); };
+    var 全部 = [];
+    var 次 = function (start, 回) {
+      return 一頁(start).then(function (r) {
+        全部 = 全部.concat(r.注文);
+        var 総 = Number(r.全件数) || 0;
+        try { if ($('aik-msg') && 総 > 一回) $('aik-msg').textContent = 'AI が読んでいます…（' + Math.min(全部.length, 総) + ' / ' + 総 + ' 件）'; } catch (e) {}
+        if (r.注文.length && 総 > start - 1 + r.注文.length && 回 < 6) return 次(start + r.注文.length, 回 + 1);
+        return 全部;
       });
+    };
+    return 次(1, 1).then(function (arr) { return arr.filter(function (x) { return x && (x.品名 || x.ユーザー || x.得意先); }); });
+  }
+  // BULK-1: 返事を読む。{全件数, 注文:[…]} か、前の形の配列。途中で切れていても、閉じている注文だけは拾う
+  function AI返事を読む(t) {
+    t = String(t || '');
+    var a = t.indexOf('{'), b = t.lastIndexOf('}');
+    try { var o = JSON.parse(t.slice(a, b + 1)); if (o && Array.isArray(o.注文)) return { 全件数: o.全件数, 注文: o.注文 }; } catch (e) {}
+    var a2 = t.indexOf('['), b2 = t.lastIndexOf(']');
+    if (a2 >= 0 && b2 > a2) { try { var arr = JSON.parse(t.slice(a2, b2 + 1)); if (Array.isArray(arr)) return { 全件数: arr.length, 注文: arr }; } catch (e) {} }
+    var m = /"全件数"\s*:\s*(\d+)/.exec(t), got = [];
+    (t.match(/\{[^{}]*"品名"[^{}]*\}/g) || []).forEach(function (x) { try { got.push(JSON.parse(x)); } catch (e) {} });
+    if (!got.length) throw new Error('AI の返事を読めませんでした: ' + t.slice(0, 120));
+    return { 全件数: m ? Number(m[1]) : got.length, 注文: got };
   }
   // 索引から候補を探す（本多さん 10/30 の決まり）
   //   ① リピート＝得意先・ユーザー・品名が同じ → 必ずこれを元にする（ロット区分 リピート）
