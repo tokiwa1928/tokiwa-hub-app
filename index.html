@@ -21106,7 +21106,9 @@ function _dtpProcessPending_(){
     if(!cust) cust=it.得意先コード||'';
     var proj=(DB.projects||[]).find(function(p){ return p && p.fm && String(p.fm['fm-denpyo']||'')===no; });
     var p=DB.proofings.find(_hasNo)
+        || (it.束 ? DB.proofings.find(function(x){ return x && x.束===it.束; }) : null)   // NOTE-GROUP-1: まとめた一括起票は 1 枚のカードに（まとめた校正と同じ）
         || (proj ? DB.proofings.find(function(x){ return x && x.projectId===proj.id; }) : null);
+    if(p && it.束 && p.束===it.束 && nos.indexOf(String(p.fmNo))<0 && !_hasNo(p)){ nos=[String(p.fmNo)].concat((p.fmNos||[]).map(String)).filter(function(x,i,a){ return x && a.indexOf(x)===i; }); if(nos.indexOf(no)<0) nos.push(no); items=(p.fmItems&&p.fmItems.length?p.fmItems:[{ no:String(p.fmNo), name:String(p.prodName||'') }]).concat([{ no:no, name:String(it.製品名||'') }]); }
     var due=(typeof _fmDate_==='function') ? (_fmDate_(it.納期)||'') : '';
     var fmDate=((typeof _fmDate_==='function') ? (_fmDate_(it.起票日)||'') : '') || new Date().toISOString().slice(0,10);
     var autoG=null;
@@ -21124,7 +21126,7 @@ function _dtpProcessPending_(){
     } else {
       p={ id:'PRF'+Date.now()+Math.floor(Math.random()*1000), custName:cust, custCode:String(it.得意先コード||''), fmDate:fmDate, prodName:it.製品名||'', endUser:it.ユーザー名||'', projectId:(proj?proj.id:''), fmNo:no, fmNos:(nos.length>1?nos:undefined), fmItems:(items.length?items:undefined),
           status:(_proofStatuses_()[0]||{}).key||'s_ask_wait', versions:[], createdAt:now, lastMoveAt:now, dueDate:due,
-          isDraft:!it.note && !it.校正のみ, proofOnly:it.校正のみ?true:undefined, prevFmNo:String(it.前回伝票番号||''), note:'FileMaker 受注 '+(nos.length>1?nos.join('・')+'（'+nos.length+' 件をまとめた校正）':no)+(it.校正のみ?'（DTP無・校正だけ出す）':'（DTP有）')+'より自動作成'+(it.user?'　by '+it.user:'')+(it.note?'\n【DTP】'+it.note:'') };
+          isDraft:!it.note && !it.校正のみ, proofOnly:it.校正のみ?true:undefined, 束:it.束||undefined, prevFmNo:String(it.前回伝票番号||''), note:'FileMaker 受注 '+(nos.length>1?nos.join('・')+'（'+nos.length+' 件をまとめた校正）':no)+(it.校正のみ?'（DTP無・校正だけ出す）':'（DTP有）')+'より自動作成'+(it.user?'　by '+it.user:'')+(it.note?'\n【DTP】'+it.note:'') };
       if(typeof _inheritMasterNo_==='function' && proj) try{ _inheritMasterNo_(p, proj); }catch(e){}
       DB.proofings.push(p);
       if(proj){ if(!proj.proofingIds) proj.proofingIds=[]; proj.proofingIds.push(p.id); }
@@ -22340,6 +22342,7 @@ function _lwAutoPost_(p, o){
       try{ if(document.getElementById('proof-lw-box')) showProofingDetail(p.id); }catch(e){}
     });
   }).catch(function(e){ console.warn('[LWSYNC]', e); });
+  return window._lwQ_[p.id];   // NOTE-GROUP-1: 書き終わりを待てるように
 }
 // ノートの本文（HTML）→ 校正の履歴。見出し【M/d HH:mm 名前】【2校戻り】ごとに 1 件、見出しの無いものは 1 件
 function _proofLwChunks_(html, year, by, idPrefix, at0){
@@ -22512,6 +22515,11 @@ window._proofPrevData_ = async function(card){
   card.lastMoveAt=new Date().toISOString(); try{ saveDB(); }catch(e){} try{ renderProofingList(); }catch(e){}
   return found;
 };
+// NOTE-GROUP-1: 指示書をカードのノートへ送ったあとの記録（カードの履歴に PDF を残す）
+function _sagyoCardDone_(card, no, label, fileId, fileUrl){ var who=(currentAuth&&currentAuth.userName)||''; var toast=function(m){ try{ if(typeof _toastMsg==='function') _toastMsg(m); }catch(e){} };
+      card.versions=card.versions||[]; card.versions.push({ id:'VER'+Date.now(), fileName:no+'_'+label+'.pdf', kind:'instruction', round:card._proofRound||1, subVersion:1, uploadedAt:new Date().toISOString(), driveFileId:fileId, driveUrl:fileUrl, feedback:'【'+(who||'社内')+'】\n'+label+'をノートへ送りました', annotations:[], manual:true });
+      card.lastMoveAt=new Date().toISOString(); try{ saveDB(); }catch(e){} try{ renderProofingList(); }catch(e){}
+      toast('📨 '+label+'をノートへ送りました（校正BOX のカードにも記録）'); }
 window._sagyoToLw_ = function(no, type, opts){   // REPEAT-JUDGE-1: opts={ text: ノートに足す文, inq: 問い合わせID（その添付もノートに貼る） }
   opts=opts||{};
   no=String(no||'').trim(); type=(type==='seizo')?'seizo':'gaichu'; var label=(type==='seizo')?'製造指示書':'外注指示書';
@@ -22555,15 +22563,20 @@ window._sagyoToLw_ = function(no, type, opts){   // REPEAT-JUDGE-1: opts={ text:
     var comment=(opts.text?String(opts.text)+'\n':'')+'📄 '+label+'を付けました（伝票 '+no+'）'+(uploads&&uploads.length?'／問い合わせの添付 '+uploads.length+' 件':'')+(fileUrl?'\n'+fileUrl:'');
     if(pv&&pv.box) comment+='\n📦 前回のデータ（伝票 '+pv.from+' の'+pv.where+'）を Box の今回の制作に入れました: '+pv.box.files.map(function(f){ return f.name; }).join('、')+(pv.box.stageUrl?'\n'+pv.box.stageUrl:'')+'\nこれで校正を出してください';
     else if(pv) comment+='\n'+(pv.files.length?'📎 前回のデータ（伝票 '+pv.from+' の'+pv.where+'）を付けました: '+pv.files.map(function(f){ return f.name; }).join('、')+'\nこれで校正を出してください':'⚠ 前回のデータが見つかりませんでした（'+(pv.why||'')+'）。探して校正BOX の「支給データ」に入れてください');
-    if(card){ _lwAutoPost_(card, { kind:'作業伝票', comment:comment, fileIds:[fileId].concat(pv&&pv.files?pv.files.map(function(f){ return f.id; }):[]), uploads:uploads||[], category:opts.category||'' });
-      card.versions=card.versions||[]; card.versions.push({ id:'VER'+Date.now(), fileName:no+'_'+label+'.pdf', kind:'instruction', round:card._proofRound||1, subVersion:1, uploadedAt:new Date().toISOString(), driveFileId:fileId, driveUrl:fileUrl, feedback:'【'+(who||'社内')+'】\n'+label+'をノートへ送りました', annotations:[], manual:true });
-      card.lastMoveAt=new Date().toISOString(); try{ saveDB(); }catch(e){} try{ renderProofingList(); }catch(e){}
-      toast('📨 '+label+'をノートへ送りました（校正BOX のカードにも記録）'); return true; }
-    DB.lwSlipNotes=DB.lwSlipNotes||{}; var m=DB.lwSlipNotes[no]||{};
+    // NOTE-GROUP-1（12/6 本多さん「ノートを 1 つにまとめる。まとめ投稿かどうかは校正BOX と同じ作りで」）: opts.group が同じ伝票は 1 つのノートへ
+    DB.lwGroupNotes=DB.lwGroupNotes||{}; var gk=String(opts.group||''), gn=gk?DB.lwGroupNotes[gk]:null;
+    if(card && gk && gn && gn.postId && !card.lwNote){ card.lwNote={ groupId:gn.groupId||'', groupName:'', postId:String(gn.postId), title:gn.title||'' }; }
+    if(card){ return Promise.resolve(_lwAutoPost_(card, { kind:'作業伝票', comment:comment, fileIds:[fileId].concat(pv&&pv.files?pv.files.map(function(f){ return f.id; }):[]), uploads:uploads||[], category:opts.category||'' })).then(function(){
+        if(gk && card.lwNote && card.lwNote.postId && !(DB.lwGroupNotes[gk]&&DB.lwGroupNotes[gk].postId)){ DB.lwGroupNotes[gk]={ postId:String(card.lwNote.postId), groupId:card.lwNote.groupId||'', title:card.lwNote.title||'', at:new Date().toISOString() }; try{ saveDB(); }catch(e){} }
+        _sagyoCardDone_(card, no, label, fileId, fileUrl); return true; });
+    }
+    DB.lwSlipNotes=DB.lwSlipNotes||{}; var m=DB.lwSlipNotes[no]||(gn&&gn.postId?{ postId:gn.postId, groupId:gn.groupId }:{});
     var pj=(DB.projects||[]).find(function(p){ return p && p.fm && String(p.fm['fm-denpyo']||'')===no; });
-    var title=(no+' '+((pj&&pj.cust)||'')+' '+((pj&&pj.item)||'')).trim();
+    var title=(gk&&opts.groupTitle)?String(opts.groupTitle):(no+' '+((pj&&pj.cust)||'')+' '+((pj&&pj.item)||'')).trim();
     return _lwGas_({ action:'lwSyncInsert', postId:m.postId||'', groupId:m.groupId||'', title:m.postId?'':title, kind:'作業伝票', comment:comment+'\n🔗 Tokiwa Hub: '+_hubLink_('case', no), by:who, fileIds:[fileId], uploads:uploads||[], notify:true, category:opts.category||'' })
-      .then(function(r){ if(!r||!r.success) throw new Error((r&&r.error)||'ノートに書けませんでした'); _lwCatToast_(r, opts.category); DB.lwSlipNotes[no]={ postId:String(r.postId||m.postId||''), groupId:r.groupId||m.groupId||'', at:new Date().toISOString() }; try{ saveDB(); }catch(e){} toast('📨 '+label+'をノートへ送りました（'+title+'）'); return true; });
+      .then(function(r){ if(!r||!r.success) throw new Error((r&&r.error)||'ノートに書けませんでした'); _lwCatToast_(r, opts.category);
+        if(gk && r.postId && !(DB.lwGroupNotes[gk]&&DB.lwGroupNotes[gk].postId)) DB.lwGroupNotes[gk]={ postId:String(r.postId), groupId:r.groupId||'', title:title, at:new Date().toISOString() };
+        DB.lwSlipNotes[no]={ postId:String(r.postId||m.postId||''), groupId:r.groupId||m.groupId||'', at:new Date().toISOString() }; try{ saveDB(); }catch(e){} toast('📨 '+label+'をノートへ送りました（'+title+'）'); return true; });
   }).catch(function(e){ try{ fr.remove(); }catch(x){} alert('ノートへ送れませんでした: '+String(e&&e.message||e)); return false; });
 };
 // BULK-2: 一括起票で何十件も続けて来ても、指示書を描いてノートに送るのは 1 件ずつ順番に（裏の画面を同時に何十も開かない）
