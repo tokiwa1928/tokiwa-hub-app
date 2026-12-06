@@ -22483,6 +22483,9 @@ function _lwCatToast_(r, want){ if(!want || !r || !r.success) return; var c=r.ca
 //   見つからなければ、そのまた前回へ（2 回まで）。見つけたものはこのカードの「01_入稿データ」に写して、版（支給データ）として記録する
 window._proofPrevData_ = async function(card){
   var no=String(card.prevFmNo||''); if(!no) return { files:[], why:'前回伝票番号がありません' };
+  // BOXCASE-2: 保存のときに Box へ写せていれば、それを使う（ノートには Box の場所を書く）
+  try{ var bx=window._boxSlipDone_&&window._boxSlipDone_[String(card.fmNo||'')]; if(bx) await bx; var bc=window._boxPrevCopied_&&window._boxPrevCopied_[String(card.fmNo||'')];
+    if(bc&&bc.files&&bc.files.length) return { files:[], box:bc, from:bc.from, where:bc.where }; }catch(e){}
   var skip=/指示書|納品書|請求書|見積|領収/;
   var pick=function(fs){ fs=(fs||[]).filter(function(f){ return f && f.id && !skip.test(f.name||''); }); var pdf=fs.filter(function(f){ return /pdf/i.test(f.mime||'')||/\.pdf$/i.test(f.name||''); }); return (pdf.length?pdf:fs).slice(0,3); };
   var list=async function(id){ if(!id) return []; try{ var r=await callCloudAPI('listFolderFiles',{},{ folderId:id }); return (r&&r.success&&r.files)||[]; }catch(e){ return []; } };
@@ -22550,7 +22553,8 @@ window._sagyoToLw_ = function(no, type, opts){   // REPEAT-JUDGE-1: opts={ text:
     // 3. ノートへ
     var who=(currentAuth&&currentAuth.userName)||'';
     var comment=(opts.text?String(opts.text)+'\n':'')+'📄 '+label+'を付けました（伝票 '+no+'）'+(uploads&&uploads.length?'／問い合わせの添付 '+uploads.length+' 件':'')+(fileUrl?'\n'+fileUrl:'');
-    if(pv) comment+='\n'+(pv.files.length?'📎 前回のデータ（伝票 '+pv.from+' の'+pv.where+'）を付けました: '+pv.files.map(function(f){ return f.name; }).join('、')+'\nこれで校正を出してください':'⚠ 前回のデータが見つかりませんでした（'+(pv.why||'')+'）。探して校正BOX の「支給データ」に入れてください');
+    if(pv&&pv.box) comment+='\n📦 前回のデータ（伝票 '+pv.from+' の'+pv.where+'）を Box の今回の制作に入れました: '+pv.box.files.map(function(f){ return f.name; }).join('、')+(pv.box.stageUrl?'\n'+pv.box.stageUrl:'')+'\nこれで校正を出してください';
+    else if(pv) comment+='\n'+(pv.files.length?'📎 前回のデータ（伝票 '+pv.from+' の'+pv.where+'）を付けました: '+pv.files.map(function(f){ return f.name; }).join('、')+'\nこれで校正を出してください':'⚠ 前回のデータが見つかりませんでした（'+(pv.why||'')+'）。探して校正BOX の「支給データ」に入れてください');
     if(card){ _lwAutoPost_(card, { kind:'作業伝票', comment:comment, fileIds:[fileId].concat(pv&&pv.files?pv.files.map(function(f){ return f.id; }):[]), uploads:uploads||[], category:opts.category||'' });
       card.versions=card.versions||[]; card.versions.push({ id:'VER'+Date.now(), fileName:no+'_'+label+'.pdf', kind:'instruction', round:card._proofRound||1, subVersion:1, uploadedAt:new Date().toISOString(), driveFileId:fileId, driveUrl:fileUrl, feedback:'【'+(who||'社内')+'】\n'+label+'をノートへ送りました', annotations:[], manual:true });
       card.lastMoveAt=new Date().toISOString(); try{ saveDB(); }catch(e){} try{ renderProofingList(); }catch(e){}
@@ -23253,8 +23257,29 @@ function _doCreateProofingManual_(){
 function _boxCaseNo_(p){ try{ var i=_proofInfo_(p)||{}; var no=String(i.seiban||p.projectId||'').trim(); return /^[A-Za-z]\d{4,}/.test(no)?no:''; }catch(e){ return ''; } }
 async function _boxCaseEnsure_(p){ var no=_boxCaseNo_(p); if(!no) return null; if(p.boxCase && p.boxCase.url) return p.boxCase;
   var i=_proofInfo_(p)||{}, co=''; try{ co=_coShortName_(p.companyCode||(currentAuth&&(currentAuth.companyId||currentAuth.companyCode)))||''; }catch(e){}
-  var r=await callCloudAPI('boxCaseEnsure',{},{ no:no, company:co||'トキワ印刷', cust:i.cust||'', item:i.prod||'' });
+  var r=await callCloudAPI('boxCaseEnsure',{},{ no:no, company:co||'トキワ印刷', cust:i.cust||'', item:i.prod||'', user:p.endUser||'', prev:p.prevFmNo||'' });   // BOXCASE-2
   if(!r||!r.success) throw new Error((r&&r.error)||'Box のフォルダを作れませんでした'); p.boxCase={ url:r.url, roundUrl:r.roundUrl||r.url, stage:r.stage||'', at:new Date().toISOString() }; try{ saveDB(); }catch(e){} return p.boxCase; }
+// BOXCASE-2: 受注入力で保存したら呼ばれる。Box のフォルダを用意（リピートは前回の製品フォルダに第N回）→ 前回の校了を今回の名前で写す（1 回だけ）
+window._boxCaseForSlip_ = function(o){
+  o=o||{}; var no=String(o.no||'').trim(); if(!/^[A-Za-z]\d{4,}/.test(no) || window._boxCaseOff_) return Promise.resolve(null);
+  window._boxSlipDone_=window._boxSlipDone_||{}; if(window._boxSlipDone_[no]) return window._boxSlipDone_[no];
+  var toast=function(m){ try{ if(typeof _toastMsg==='function') _toastMsg(m); }catch(e){} };
+  var co=''; try{ co=_coShortName_(currentAuth&&(currentAuth.companyId||currentAuth.companyCode))||''; }catch(e){}
+  var pr=callCloudAPI('boxCaseEnsure',{},{ no:no, company:co||'トキワ印刷', cust:o.cust||'', item:o.item||'', user:o.user||'', prev:o.prev||'' }).then(function(r){
+    if(!r||!r.success){ if(/unknown_action|BOX_CLIENT_ID|Box に入れません/.test(String(r&&r.error||''))) window._boxCaseOff_=true; delete window._boxSlipDone_[no]; return null; }
+    if(r.repeat) toast('📦 Box：前回（'+o.prev+'）の製品フォルダに 第'+r.round+'回 を作りました'+(r.removed?'（'+r.removed+' は消しました）':''));
+    else if(r.created) toast('📦 Box：案件のフォルダを作りました'+(r.prevMissing?'（前回 '+o.prev+' は Box に無いので新しく）':''));
+    var card=(DB.proofings||[]).find(function(x){ return x && (String(x.fmNo||'')===no || (x.fmNos||[]).map(String).indexOf(no)>=0); });
+    if(card){ card.boxCase=Object.assign({}, card.boxCase||{}, { url:r.url, roundUrl:r.roundUrl||r.url, stage:r.stage||'', at:new Date().toISOString() }); try{ saveDB(); }catch(e){} }
+    if(!o.prev) return r;
+    return callCloudAPI('boxCaseCopyPrev',{},{ no:no, to:o.to==='proof'?'proof':'print', cust:o.cust||'', item:o.item||'' }).then(function(c){
+      if(c&&c.success&&!c.already){ if(c.files&&c.files.length) toast('📦 前回（'+c.from+'）の'+c.where+'を '+(c.to==='90_校了'?'今回の校了（印刷用）':'今回の制作')+' に写しました：'+c.files.map(function(f){ return f.name; }).join('、'));
+        else if(c.why) setTimeout(function(){ alert('⚠ 前回のデータを写せませんでした（'+c.why+'）。\n探して Box の今回のフォルダに入れてください'); }, 600);
+        window._boxPrevCopied_=window._boxPrevCopied_||{}; window._boxPrevCopied_[no]=c; }
+      return r; }).catch(function(){ return r; });
+  }).catch(function(){ delete window._boxSlipDone_[no]; return null; });
+  window._boxSlipDone_[no]=pr; return pr;
+};
 async function _boxCaseOpen_(proofingId){ var p=(DB.proofings||[]).find(function(x){ return x&&x.id===proofingId; }); if(!p) return;
   if(!_boxCaseNo_(p)){ alert('この校正には伝票番号（製番）が付いていないので、Box のフォルダを作れません'); return; }
   var w=window.open('about:blank','_blank'); try{ var c=await _boxCaseEnsure_(p); if(w) w.location.href=c.roundUrl||c.url; else location.href=c.roundUrl||c.url; }
