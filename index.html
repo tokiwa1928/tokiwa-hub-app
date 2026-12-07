@@ -22330,13 +22330,28 @@ function _lwGas_(data){ var d=Object.assign({ apiKey:CLOUD_CONFIG.API_KEY }, dat
   if(simple){ var u=new URL(CLOUD_CONFIG.GAS_URL); Object.keys(d).forEach(function(k){ if(d[k]!=null && d[k]!=='') u.searchParams.set(k, String(d[k])); });
     if(u.toString().length<6000) return fetch(u.toString(),{ method:'GET', redirect:'follow' }).then(function(r){ return r.text(); }).then(function(t){ try{ return JSON.parse(t); }catch(e){ console.warn('[LWSYNC] GAS の返事が JSON ではありません', t.slice(0,300)); throw e; } }); }
   return fetch(CLOUD_CONFIG.GAS_URL,{ method:'POST', redirect:'follow', body:JSON.stringify(d) }).then(function(r){ return r.text(); }).then(function(t){ try{ return JSON.parse(t); }catch(e){ console.warn('[LWSYNC] GAS の返事が JSON ではありません', t.slice(0,300)); throw e; } }); }
+// LWGRP-1: グループ名 → LINE WORKS のグループID（ノートを使っているグループの一覧から。覚えておく）
+window._lwGroupIds_=window._lwGroupIds_||{};
+function _lwGroupIdByName_(name){
+  name=String(name||'').trim(); if(!name) return Promise.resolve('');
+  if(window._lwGroupIds_[name]) return Promise.resolve(window._lwGroupIds_[name]);
+  var sg=window._lwSyncGroup_; if(sg && sg.name===name && sg.id) return Promise.resolve(sg.id);
+  return _lwGas_({ action:'lwNoteGroups', email:window._lwSyncEmail_||'honda@tokiwap.co.jp' }).then(function(r){
+    var gs=(r&&r.groups)||[], n=function(x){ return String(x||'').normalize('NFKC').replace(/\s/g,'').toLowerCase(); };
+    var hit=gs.filter(function(g){ return n(g.name)===n(name); })[0]||gs.filter(function(g){ return n(g.name).indexOf(n(name))>=0; })[0];
+    if(hit){ window._lwGroupIds_[name]=String(hit.id); return String(hit.id); }
+    if(typeof _toastMsg==='function') _toastMsg('⚠ LINE WORKS に「'+name+'」のグループ（ノートあり）が見つかりません。いつものグループに作ります');
+    return '';
+  }).catch(function(){ return ''; });
+}
 function _lwAutoPost_(p, o){
   if(!p || window._lwSyncOff_ || !(typeof currentAuth!=='undefined' && currentAuth && currentAuth.loggedIn)) return;
   o=o||{}; var who=(currentAuth&&currentAuth.userName)||'';
   var q=window._lwQ_[p.id]||Promise.resolve();
   window._lwQ_[p.id]=q.then(function(){
     var title=(((p.fmNo?p.fmNo+' ':'')+(p.custName?p.custName+' ':'')+(p.prodName||'')).trim())||'校正';
-    var data={ action:'lwSyncInsert', postId:(p.lwNote&&p.lwNote.postId)||'', groupId:(p.lwNote&&p.lwNote.groupId)||'', title:p.lwNote?'':title, kind:o.kind||'',
+    return ((p.lwNote&&p.lwNote.postId)||!o.lwGroup ? Promise.resolve('') : _lwGroupIdByName_(o.lwGroup)).then(function(gid0){   // LWGRP-1
+    var data={ action:'lwSyncInsert', postId:(p.lwNote&&p.lwNote.postId)||'', groupId:(p.lwNote&&p.lwNote.groupId)||gid0||'', title:p.lwNote?'':title, kind:o.kind||'',
       comment:(o.comment?String(o.comment)+'\n':'')+'🔗 Tokiwa Hub で詳細: '+_hubLink_('proof', p.id), by:who, fileIds:(o.fileIds||[]).filter(Boolean), uploads:o.uploads||[],
       mailSubject:o.mailSubject||'', mailFrom:o.mailFrom||'', mailBody:o.mailBody||'', notify:true, category:o.category||'' };
     return _lwGas_(data).then(function(r){ _lwCatToast_(r, o.category);
@@ -22346,6 +22361,7 @@ function _lwAutoPost_(p, o){
       p.lwLog=(p.lwLog||[]).concat([{ at:new Date().toISOString(), by:who, kind:o.kind||'', auto:true }]).slice(-50);
       try{ saveDB(); }catch(e){}
       try{ if(document.getElementById('proof-lw-box')) showProofingDetail(p.id); }catch(e){}
+    });
     });
   }).catch(function(e){ console.warn('[LWSYNC]', e); });
   return window._lwQ_[p.id];   // NOTE-GROUP-1: 書き終わりを待てるように
@@ -22572,17 +22588,17 @@ window._sagyoToLw_ = function(no, type, opts){   // REPEAT-JUDGE-1: opts={ text:
     // NOTE-GROUP-1（12/6 本多さん「ノートを 1 つにまとめる。まとめ投稿かどうかは校正BOX と同じ作りで」）: opts.group が同じ伝票は 1 つのノートへ
     DB.lwGroupNotes=DB.lwGroupNotes||{}; var gk=String(opts.group||''), gn=gk?DB.lwGroupNotes[gk]:null;
     if(card && gk && gn && gn.postId && !card.lwNote){ card.lwNote={ groupId:gn.groupId||'', groupName:'', postId:String(gn.postId), title:gn.title||'' }; }
-    if(card){ return Promise.resolve(_lwAutoPost_(card, { kind:'作業伝票', comment:comment, fileIds:[fileId].concat(pv&&pv.files?pv.files.map(function(f){ return f.id; }):[]), uploads:uploads||[], category:opts.category||'' })).then(function(){
+    if(card){ return Promise.resolve(_lwAutoPost_(card, { kind:'作業伝票', comment:comment, fileIds:[fileId].concat(pv&&pv.files?pv.files.map(function(f){ return f.id; }):[]), uploads:uploads||[], category:opts.category||'', lwGroup:opts.lwGroup||'' })).then(function(){
         if(gk && card.lwNote && card.lwNote.postId && !(DB.lwGroupNotes[gk]&&DB.lwGroupNotes[gk].postId)){ DB.lwGroupNotes[gk]={ postId:String(card.lwNote.postId), groupId:card.lwNote.groupId||'', title:card.lwNote.title||'', at:new Date().toISOString() }; try{ saveDB(); }catch(e){} }
         _sagyoCardDone_(card, no, label, fileId, fileUrl); return true; });
     }
     DB.lwSlipNotes=DB.lwSlipNotes||{}; var m=DB.lwSlipNotes[no]||(gn&&gn.postId?{ postId:gn.postId, groupId:gn.groupId }:{});
     var pj=(DB.projects||[]).find(function(p){ return p && p.fm && String(p.fm['fm-denpyo']||'')===no; });
     var title=(gk&&opts.groupTitle)?String(opts.groupTitle):(no+' '+((pj&&pj.cust)||'')+' '+((pj&&pj.item)||'')).trim();
-    return _lwGas_({ action:'lwSyncInsert', postId:m.postId||'', groupId:m.groupId||'', title:m.postId?'':title, kind:'作業伝票', comment:comment+'\n🔗 Tokiwa Hub: '+_hubLink_('case', no), by:who, fileIds:[fileId], uploads:uploads||[], notify:true, category:opts.category||'' })
+    return (m.postId||!opts.lwGroup ? Promise.resolve('') : _lwGroupIdByName_(opts.lwGroup)).then(function(gid0){ return _lwGas_({ action:'lwSyncInsert', postId:m.postId||'', groupId:m.groupId||gid0||'', title:m.postId?'':title, kind:'作業伝票', comment:comment+'\n🔗 Tokiwa Hub: '+_hubLink_('case', no), by:who, fileIds:[fileId], uploads:uploads||[], notify:true, category:opts.category||'' })
       .then(function(r){ if(!r||!r.success) throw new Error((r&&r.error)||'ノートに書けませんでした'); _lwCatToast_(r, opts.category);
         if(gk && r.postId && !(DB.lwGroupNotes[gk]&&DB.lwGroupNotes[gk].postId)) DB.lwGroupNotes[gk]={ postId:String(r.postId), groupId:r.groupId||'', title:title, at:new Date().toISOString() };
-        DB.lwSlipNotes[no]={ postId:String(r.postId||m.postId||''), groupId:r.groupId||m.groupId||'', at:new Date().toISOString() }; try{ saveDB(); }catch(e){} toast('📨 '+label+'をノートへ送りました（'+title+'）'); return true; });
+        DB.lwSlipNotes[no]={ postId:String(r.postId||m.postId||''), groupId:r.groupId||m.groupId||'', at:new Date().toISOString() }; try{ saveDB(); }catch(e){} toast('📨 '+label+'をノートへ送りました（'+title+'）'); return true; }); });
   }).catch(function(e){ try{ fr.remove(); }catch(x){} alert('ノートへ送れませんでした: '+String(e&&e.message||e)); return false; });
 };
 // BULK-2: 一括起票で何十件も続けて来ても、指示書を描いてノートに送るのは 1 件ずつ順番に（裏の画面を同時に何十も開かない）
