@@ -672,7 +672,13 @@ var HUB_API_KEY = '';
 // 同期タスク中にDBが変わることはない。hubSave/外部更新では必ず _hubCacheClear() する。
 var _hubDbCache=null, _hubCacheQueued=false;
 function _hubCacheClear(){ _hubDbCache=null; }
+// CAL-MEM-1（12/10 本多さん「端末保存失敗・クラウドには保存します が出る」）:
+//   端末（localStorage）がいっぱいで書けなかったとき、これまでは次の読み込みで古い端末データに戻り、
+//   クラウドへ送る中身にも入力が入らなかった（＝入力が消えていた）。書けなかった DB をメモリに持ち、
+//   読み込み・クラウド送信はそちらを使う。端末に書けたらメモリ版は捨てる。
+var _hubMem=null;
 function hubLoad(){
+  if(_hubMem) return _hubMem;
   if(_hubDbCache) return _hubDbCache;
   try { _hubDbCache = JSON.parse(localStorage.getItem(HUB_DBKEY)) || null; } catch(e){ console.error(e); return null; }
   if(!_hubCacheQueued){ _hubCacheQueued=true; setTimeout(function(){ _hubCacheQueued=false; _hubDbCache=null; }, 0); }
@@ -700,8 +706,10 @@ function hubSave(mutator){
     // 容量超過: 問い合わせ本文等を軽量化して再試行（本文はクラウドが正）
     try { localStorage.setItem(HUB_DBKEY, JSON.stringify(_hubInqLite_(db))); _lok=true; }
     catch(e2){ try { var _b=_hubInqLite_(db); _b.inquiries=[]; _b.history=[]; localStorage.setItem(HUB_DBKEY, JSON.stringify(_b)); _lok=true; } catch(e3){} }
-    hubToast(_lok ? '💾 端末保存は軽量化しました（データはクラウドに保存）' : '⚠ 端末保存失敗・クラウドには保存します');
+    if(!_lok) _hubMem=db;   // CAL-MEM-1
+    hubToast(_lok ? '💾 端末保存は軽量化しました（データはクラウドに保存）' : '☁ この端末の保存場所がいっぱいなので、クラウドだけに保存します（保存完了の表示まで閉じないでください）');
   }
+  if(_lok) _hubMem=null;
   try { new BroadcastChannel('tokiwa-hub-tools').postMessage({ type:'db-updated', tool: HUB_TOOL_ID }); } catch(e){}
   hubCloudPushSoon();   // ローカル保存の成否に関わらず全社クラウドへ反映（消失防止）
   return true;
@@ -825,8 +833,9 @@ async function hubCloudPush(){
     url.searchParams.set('apiKey', HUB_API_KEY);
     var res = await fetch(url.toString(), { method:'POST', body: JSON.stringify({ companyId: auth.companyId, data: data }), redirect:'follow' });
     var r = await res.json();
+    if(_hubMem) hubToast(r && r.success ? '☁ クラウドに保存しました' : '❌ クラウドへの保存に失敗しました。もう一度入力するか「更新」を押してください');   // CAL-MEM-1
     return !!(r && r.success);
-  } catch(e){ console.warn('[Tool] cloud push failed', e); return false; }
+  } catch(e){ console.warn('[Tool] cloud push failed', e); if(_hubMem) hubToast('❌ クラウドへの保存に失敗しました（通信）。画面を閉じずにもう一度お試しください'); return false; }
 }
 // セル編集など連発する保存はデバウンスして1回だけ送信。
 // 起動時にクラウド最新のカレンダーデータを取り込み、全PCの表示を一致させる。
