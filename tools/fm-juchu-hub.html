@@ -6399,6 +6399,7 @@ tr.pm-sum td{ background:#f8fafc; }
     document.body.appendChild(窓);
     var r = el.getBoundingClientRect(); 窓.style.left = Math.max(8, Math.min(window.scrollX + r.left, window.scrollX + document.documentElement.clientWidth - 830)) + 'px'; 窓.style.top = (window.scrollY + r.bottom + 4) + 'px';
     $('pm-x').onclick = 閉じる;
+    try { var hb = document.createElement('button'); hb.textContent = '🚫 廃版一覧'; hb.title = '廃版の印が付いた紙の一覧（外すこともできます）'; hb.onclick = 廃版一覧; $('pm-x').parentNode.insertBefore(hb, $('pm-x')); 廃版を読む().then(function () { 描く(); }); } catch (e) {}
     var q = $('pm-q'); q.value = ($('p' + n + '-nm') || {}).value || ''; q.oninput = 描く;
     q.onkeydown = function (ev) { if (ev.key === 'Escape') 閉じる(); };
     読む().then(描く).catch(function (e) { if ($('pm-body')) $('pm-body').textContent = '用紙マスタを読めませんでした: ' + String(e.message || e); });
@@ -6419,19 +6420,72 @@ tr.pm-sum td{ background:#f8fafc; }
     出す.forEach(function (r) {
       var d = 更新日(r), dup = 重複(r);
       var 古い = !d || (Date.now() - new Date(d).getTime() > 180 * 86400000);
-      h += '<tr class="pm-r" data-id="' + esc(r._recordId) + '"><td>' + esc(r['種類']) + '</td><td>' + esc(r['メーカー'] === '情報無し' ? '' : r['メーカー']) + '</td><td><b>' + esc(r['品名']) + '</b></td><td>' + esc(r['厚さ'] === '情報無し' ? '' : r['厚さ']) + '</td><td>' + esc(r['サイズ']) + '</td>'
+      h += '<tr class="pm-r" data-id="' + esc(r._recordId) + '"><td>' + esc(r['種類']) + '</td><td>' + esc(r['メーカー'] === '情報無し' ? '' : r['メーカー']) + '</td><td><b>' + esc(r['品名']) + '</b>' + (廃版か(r['品名'], r['厚さ']) ? ' <span title="' + esc(廃版の文(廃版か(r['品名'], r['厚さ']))) + '" style="background:' + (廃版か(r['品名'], r['厚さ']).状態 === '廃版予定' ? '#f59e0b' : '#dc2626') + ';color:#fff;border-radius:3px;padding:0 4px;font-size:10.5px">' + esc(廃版か(r['品名'], r['厚さ']).状態 || '廃版') + '</span>' : '') + '</td><td>' + esc(r['厚さ'] === '情報無し' ? '' : r['厚さ']) + '</td><td>' + esc(r['サイズ']) + '</td>'
         + '<td style="text-align:right" class="pm-edit">' + esc(r['単価']) + '</td><td class="' + (古い ? 'pm-old' : 'pm-new') + '">' + (d || 'まだ') + '</td><td style="text-align:right;color:#475569">' + (回数(r) || '') + '</td>'
-        + '<td><button class="pm-ed" title="この紙の単価を直す（FileMaker の用紙マスタ。いつ・誰が・前の単価を記録）">✎ 単価</button>' + (dup.length ? ' <button class="pm-dup" title="同じ品名・厚さ・サイズの紙が ' + (dup.length + 1) + ' 件あります。1 つにまとめる">似た名前 ' + (dup.length + 1) + ' → 統合</button>' : '') + '</td></tr>';
+        + '<td><button class="pm-hb" title="廃版の印を付ける／外す（見積で注意が出ます）">🚫</button> <button class="pm-ed" title="この紙の単価を直す（FileMaker の用紙マスタ。いつ・誰が・前の単価を記録）">✎ 単価</button>' + (dup.length ? ' <button class="pm-dup" title="同じ品名・厚さ・サイズの紙が ' + (dup.length + 1) + ' 件あります。1 つにまとめる">似た名前 ' + (dup.length + 1) + ' → 統合</button>' : '') + '</td></tr>';
     });
     b.innerHTML = h + '</tbody></table>' + (list.length ? '' : '<div style="padding:12px;color:#64748b">見つかりません（品名の一部で探してください）</div>');
     Array.prototype.forEach.call(b.querySelectorAll('tr.pm-r'), function (tr) {
       var r = 紙.filter(function (x) { return String(x._recordId) === tr.getAttribute('data-id'); })[0]; if (!r) return;
       tr.onclick = function (ev) { if (ev.target.closest('button,input')) return; 入れる(r); };
       tr.querySelector('.pm-ed').onclick = function () { 単価を直す(r, tr); };
+      tr.querySelector('.pm-hb').onclick = function () { 廃版にする(r); };
       var bd = tr.querySelector('.pm-dup'); if (bd) bd.onclick = function () { 統合する(r); };
     });
   }
+  // HAIBAN-1（12/11 本多さん「用紙の廃版もあるので、見積書段階で注意が出るようにしたい」）:
+  //   廃版の紙は Hub マスタ「用紙廃版」に 1 行ずつ（品名＋厚さ。厚さが空なら全部の厚さ）。用紙マスタの窓の 🚫 で付け外し。
+  //   用紙欄にその紙が入ると、用紙表の上に赤い帯。見積入力では保存・見積書のときにも確かめる
+  var 廃版 = [], 廃版読み中 = null;
+  function 廃版の鍵(品名, 厚さ) { var t = String(厚さ || ''); if (t === '情報無し') t = ''; return 'D' + 正規(品名) + '|' + 正規(t); }
+  function 廃版を読む(強制) {
+    if (廃版読み中 && !強制) return 廃版読み中;
+    var c = null; try { c = JSON.parse(localStorage.getItem('pm_用紙廃版') || 'null'); } catch (e) {}
+    if (c && c.行 && !強制) { 廃版 = c.行; if (Date.now() - (c.at || 0) < 3600 * 1000) return (廃版読み中 = Promise.resolve(廃版)); }
+    廃版読み中 = 呼('Hubマスタ_一覧', ['用紙廃版']).then(function (j) { 廃版 = j.行 || []; try { localStorage.setItem('pm_用紙廃版', JSON.stringify({ at: Date.now(), 行: 廃版 })); } catch (e) {} return 廃版; }).catch(function () { 廃版読み中 = null; return 廃版; });
+    return 廃版読み中;
+  }
+  function 廃版か(品名, 厚さ) { if (!品名 || !廃版.length) return null; var n = 正規(品名), t = 正規(String(厚さ || '') === '情報無し' ? '' : 厚さ);
+    for (var i = 0; i < 廃版.length; i++) { var d = 廃版[i]; if (正規(d.品名) !== n) continue; var dt = 正規(d.厚さ || ''); if (!dt || !t || dt === t) return d; } return null; }
+  function 廃版の文(d) { return (d.状態 === '廃版予定' ? '廃版予定（在庫限り）' : '廃版') + (d.時期 ? '・' + d.時期 : '') + (d.代わり ? '／代わり: ' + d.代わり : '') + (d.メモ ? '／' + d.メモ : ''); }
+  function 廃版にする(r) {
+    var 既 = 廃版か(r['品名'], r['厚さ']);
+    if (既) { if (!confirm('「' + r['品名'] + (既.厚さ ? ' ' + 既.厚さ : '') + '」の廃版の印を外しますか？\n（' + 廃版の文(既) + '）')) return;
+      return 呼('Hubマスタ_消す', ['用紙廃版', 既.id]).then(function () { 廃版 = 廃版.filter(function (x) { return x.id !== 既.id; }); try { localStorage.setItem('pm_用紙廃版', JSON.stringify({ at: Date.now(), 行: 廃版 })); } catch (e) {} 描く(); 廃版の帯(); })
+        .catch(function (e) { alert('外せませんでした: ' + (e.message || e)); }); }
+    var 厚 = (r['厚さ'] && r['厚さ'] !== '情報無し') ? r['厚さ'] : '';
+    var k = prompt('「' + r['品名'] + (厚 ? ' ' + 厚 : '') + '」に印を付けます\n 1 = 廃版（もう手に入らない）\n 2 = 廃版予定（在庫限り）', '1'); if (k === null) return;
+    var 範囲 = 厚 ? confirm('厚さ「' + 厚 + '」だけを廃版にしますか？\n［OK］この厚さだけ　［キャンセル］この品名は全部の厚さ') : false;
+    var 代わり = prompt('代わりの紙（分かれば。空でも可）', ''); if (代わり === null) return;
+    var 時期 = prompt('いつから（例: 2027年3月、在庫なくなり次第。空でも可）', ''); if (時期 === null) return;
+    var row = { id: 廃版の鍵(r['品名'], 範囲 ? 厚 : ''), 品名: r['品名'], 厚さ: 範囲 ? 厚 : '', メーカー: (r['メーカー'] && r['メーカー'] !== '情報無し') ? r['メーカー'] : '', 状態: String(k).trim() === '2' ? '廃版予定' : '廃版', 代わり: 代わり.trim(), 時期: 時期.trim(), 日時: new Date().toISOString() };
+    return 呼('Hubマスタ_書く', ['用紙廃版', row]).then(function () { 廃版 = 廃版.filter(function (x) { return x.id !== row.id; }).concat([row]); try { localStorage.setItem('pm_用紙廃版', JSON.stringify({ at: Date.now(), 行: 廃版 })); } catch (e) {} 描く(); 廃版の帯(); })
+      .catch(function (e) { var m = String(e.message || e); alert('保存できませんでした: ' + m + (/知らないマスタ/.test(m) ? '\n\nFileMaker 中継の更新（clasp push → デプロイの貼り直し）がまだです。本多さんに伝えてください' : '')); });
+  }
+  function 廃版一覧() {
+    廃版を読む(true).then(function () {
+      var b = $('pm-body'); if (!b) return;
+      if (!廃版.length) { b.innerHTML = '<div style="padding:12px;color:#64748b">廃版の印が付いた紙はまだありません。紙の行の 🚫 で付けます</div>'; return; }
+      b.innerHTML = '<table><thead><tr><th>品名</th><th>厚さ</th><th>メーカー</th><th>状態</th><th>いつから</th><th>代わり</th><th>付けた日</th><th></th></tr></thead><tbody>' + 廃版.slice().sort(function (a, c) { return String(a.品名).localeCompare(String(c.品名), 'ja'); }).map(function (d) {
+        return '<tr><td><b>' + esc(d.品名) + '</b></td><td>' + esc(d.厚さ || '全部') + '</td><td>' + esc(d.メーカー || '') + '</td><td style="color:' + (d.状態 === '廃版予定' ? '#b45309' : '#b91c1c') + ';font-weight:700">' + esc(d.状態 || '廃版') + '</td><td>' + esc(d.時期 || '') + '</td><td>' + esc(d.代わり || '') + '</td><td>' + esc(String(d.日時 || d.at || '').slice(0, 10)) + '</td><td><button data-id="' + esc(d.id) + '">外す</button></td></tr>'; }).join('') + '</tbody></table>';
+      Array.prototype.forEach.call(b.querySelectorAll('button[data-id]'), function (x) { x.onclick = function () { var d = 廃版.filter(function (y) { return y.id === x.getAttribute('data-id'); })[0]; if (!d || !confirm('「' + d.品名 + '」の廃版の印を外しますか？')) return;
+        呼('Hubマスタ_消す', ['用紙廃版', d.id]).then(function () { 廃版 = 廃版.filter(function (y) { return y.id !== d.id; }); try { localStorage.setItem('pm_用紙廃版', JSON.stringify({ at: Date.now(), 行: 廃版 })); } catch (e) {} 廃版一覧(); 廃版の帯(); }).catch(function (e) { alert('外せませんでした: ' + (e.message || e)); }); }; });
+    });
+  }
+  // 用紙表に入っている紙のうち、廃版のもの
+  function 廃版の紙() { var out = []; for (var n = 0; n <= 9; n++) { var nm = String(($('p' + n + '-nm') || {}).value || '').trim(); if (!nm) continue; var d = 廃版か(nm, ($('p' + n + '-th') || {}).value); if (d) out.push({ n: n, 品名: nm, d: d }); } return out; }
+  function 廃版の帯() { try {
+      var a = $('p1-nm'); if (!a) return; var tbl = a.closest('table'); if (!tbl) return;
+      var bar = $('pm-haiban'); var list = 廃版の紙();
+      if (!list.length) { if (bar) bar.style.display = 'none'; return; }
+      if (!bar) { bar = document.createElement('div'); bar.id = 'pm-haiban'; bar.style.cssText = 'background:#fee2e2;border:2px solid #dc2626;color:#7f1d1d;border-radius:6px;padding:5px 10px;margin:4px 0;font-size:13px;font-weight:700'; tbl.parentNode.insertBefore(bar, tbl); }
+      bar.style.display = 'block';
+      var h = list.map(function (x) { return '⚠ ' + (x.n === 0 ? '表紙' : x.n + ' 行目') + 'の用紙「' + esc(x.品名) + '」は ' + esc(廃版の文(x.d)); }).join('<br>') + '<div style="font-weight:400;font-size:11.5px;color:#991b1b">見積を出す前に、紙を替えるか、在庫・入手できるかを確かめてください</div>';
+      if (bar.getAttribute('data-h') !== h) { bar.setAttribute('data-h', h); bar.innerHTML = h; }
+    } catch (e) {} }
+  window.用紙の廃版 = function () { return 廃版の紙(); };
   function 入れる(r) {
+    var 廃 = 廃版か(r['品名'], r['厚さ']); if (廃 && !confirm('「' + r['品名'] + '」は ' + 廃版の文(廃) + ' です。\nそれでもこの紙を入れますか？')) return;
     var n = 行番, put = function (id, v) { var el = $('p' + n + '-' + id); if (!el) return; el.value = v; try { el.dispatchEvent(new Event('input', { bubbles: true })); el.dispatchEvent(new Event('change', { bubbles: true })); } catch (e) {} };
     put('nm', (window.全角カナ ? 全角カナ(r['品名']) : r['品名'])); if (r['メーカー'] && r['メーカー'] !== '情報無し') put('mk', r['メーカー']); if (r['サイズ']) put('sz', r['サイズ']); if (r['厚さ'] && r['厚さ'] !== '情報無し') put('th', r['厚さ']); if (r['単価'] !== '') put('up', r['単価']);
     try { if (typeof calc === 'function') calc(); } catch (e) {}
@@ -6499,6 +6553,18 @@ tr.pm-sum td{ background:#f8fafc; }
     document.addEventListener('input', function () { setTimeout(小計, 0); }, true);
     setInterval(小計, 1000);   // 読み込みや計算で値が入れ替わったときも
   }
+  // HAIBAN-1: 帯は 1.5 秒ごと（伝票を読んだ・AI が入れた・手で打った、どれでも出る）。見積入力では保存と見積書の前に確かめる
+  setTimeout(function () { 廃版を読む(); }, 2500); setInterval(廃版の帯, 1500);
+  setInterval(function () { 廃版を読む(); }, 3600 * 1000);
+  document.addEventListener('click', function (ev) { try {
+      var mode = new URLSearchParams(location.search).get('mode') || ''; if (mode !== 'mitsu') return;
+      var b = ev.target && ev.target.closest && ev.target.closest('button,a'); if (!b) return;
+      var t = String(b.textContent || '').replace(/\s+/g, ''); if (!/^(💾)?保存$|^見積書$|見積書作成|^保存して/.test(t)) return;
+      var list = 廃版の紙(); if (!list.length) return;
+      var k = list.map(function (x) { return x.品名; }).join('|'); if (b.getAttribute('data-haiban-ok') === k) return;
+      if (!confirm('この見積には廃版の紙があります。\n\n' + list.map(function (x) { return '・' + x.品名 + '：' + 廃版の文(x.d); }).join('\n') + '\n\nこのまま進めますか？')) { ev.preventDefault(); ev.stopImmediatePropagation(); return; }
+      b.setAttribute('data-haiban-ok', k);
+    } catch (e) {} }, true);
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', 始める); else setTimeout(始める, 0);
 })();
 </script>
