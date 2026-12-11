@@ -7228,6 +7228,98 @@ body.num-off .num-col{ display:none !important; }
 })();
 </script>
 <script>
+// LEDREF-1（12/11 本多さん「ファイルメーカーにはないのですが、tokiwahubに関連会社売価を参考情報でほしい」）
+//   関連会社の案件では、伝票の 売価単価／売価金額 は トキワ→関連会社 の金額。関連会社がお客様に出した金額（関連会社売価）は
+//   案件管理表（各社のスプレッドシート）の「単価(自社)・税抜金額(自社)」にある。伝票番号で突き合わせて、参考価格の行の下に読むだけで出す。
+//   FileMaker にも案件管理表にも書き込まない。同じ伝票番号の「特別値引き」（金額マイナスの行）も合計に入れる。
+//   a110142 を開いたら a110142-A（枝番）も「同じ案件」として下に並べる（合計は伝票番号ごと）
+(function () {
+  function $(id) { return document.getElementById(id); }
+  function esc(v) { return String(v == null ? '' : v).replace(/[&<>"]/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]; }); }
+  var HUB_URL = 'https://script.google.com/a/macros/tokiwap-group.com/s/AKfycbw9-8Nnq3jV9lCDUEf7JOvQM_yAy1ZYnOIab-TYP3TZ-BtH7RosxKSeXmr-FvkxMVhv/exec', HUB_KEY = '';
+  function hub(action, q) { var P = null; try { if (window.parent !== window && window.parent.callCloudAPI) P = window.parent; } catch (e) {} if (P) return Promise.resolve(P.callCloudAPI(action, q || {})); var u = new URL(HUB_URL); u.searchParams.set('action', action); u.searchParams.set('apiKey', HUB_KEY); Object.keys(q || {}).forEach(function (k) { u.searchParams.set(k, q[k]); }); return fetch(u.toString(), { redirect: 'follow' }).then(function (r) { return r.json(); }); }
+  // 案件管理表の会社（group-ledger.html と同じ鍵）
+  var 会社 = { murayama: '村山印刷', kitakami: '北上プリント', yamauchi: 'ヤマウチ印刷', nakao: '中尾印刷', arteso: 'アート・エス', tsushima: '津島プリント' };
+  var 短名 = { '村山': 'murayama', '北上': 'kitakami', 'ヤマウチ': 'yamauchi', '中尾': 'nakao', 'アート': 'arteso', '津島': 'tsushima' };
+  function 数(v) { var n = Number(String(v == null ? '' : v).replace(/[,¥￥円\s]/g, '')); return isNaN(n) ? 0 : n; }
+  function 空(v) { return v == null || String(v).trim() === ''; }
+  function 円(n) { n = Math.round(n); return (n < 0 ? '−' : '') + Math.abs(n).toLocaleString(); }
+  function 単価表示(v) { if (空(v)) return '—'; var n = 数(v); return n.toLocaleString(undefined, { maximumFractionDigits: 4 }); }
+  // 税込／税抜は案件管理表の備考のタグ【税込:自社】（TAXKUBUN-1／5。前の【非課税:自社】も税込扱い）
+  function 税込か(rec) { var m = String(rec.memo || ''), a = m.match(/【税込[:：]([^】]*)】/), b = m.match(/【非課税[:：]([^】]*)】/); return (!!a && /自社/.test(a[1])) || (!!b && /自社/.test(b[1])); }
+  function 番号を揃える(v) { return String(v == null ? '' : v).normalize('NFKC').trim().toLowerCase().replace(/[‐－―−ー]/g, '-'); }
+  function 親番号(v) { var m = 番号を揃える(v).match(/^([a-z]?\d+)/); return m ? m[1] : 番号を揃える(v); }
+  function 見る範囲() {
+    // 関連会社のアカウントは自社の表だけ（SPLOCK-1 と同じ）。トキワは全社
+    var k = {}; try { k = window.FM権限 ? window.FM権限() : {}; } catch (e) {}
+    if (k.partner) { var nm = String(k.会社 || ''), hit = ''; Object.keys(短名).forEach(function (s) { if (nm.indexOf(s) >= 0) hit = 短名[s]; }); return hit ? [hit] : []; }
+    return Object.keys(会社);
+  }
+  var 控え = {};   // 範囲 → { at, 行 }。開くたびに 6 社ぶん読まないよう 5 分は使い回す（↻ で読み直し）
+  function 表を読む(keys, 新しく) {
+    var ck = keys.join(','), c = 控え[ck];
+    if (!新しく && c && Date.now() - c.at < 5 * 60 * 1000) return Promise.resolve(c.行);
+    return hub('sheetLedgerLoadAll', { companies: ck, nocache: 新しく ? '1' : '' }).then(function (all) {
+      if (!all || !all.success || !all.results) throw new Error((all && all.error) || '案件管理表を読めません');
+      var 行 = [];
+      keys.forEach(function (k) { var r = all.results[k]; if (r && r.success) (r.records || []).forEach(function (rec) { rec._key = k; 行.push(rec); }); });
+      控え[ck] = { at: Date.now(), 行: 行 }; return 行;
+    });
+  }
+  function 箱() {
+    var b = $('lr-box'); if (b) return b;
+    var after = $('sp-all') || $('sp-row') || $('smp-row'); if (!after) return null;
+    b = document.createElement('div'); b.id = 'lr-box'; b.style.cssText = 'margin:4px 0 2px;border:1px solid #fde68a;border-radius:6px;background:#fffdf5;font-size:12px;display:none';
+    b.innerHTML = '<div style="display:flex;gap:8px;align-items:center;padding:3px 8px;flex-wrap:wrap"><b>📒 関連会社売価（案件管理表の「自社」・参考）</b><span style="color:#64748b">関連会社からお客様への金額。読むだけ（FileMaker には入りません）</span><span id="lr-st" style="color:#64748b"></span>'
+      + '<button type="button" id="lr-re" style="margin-left:auto;font-size:11px;padding:1px 8px" title="案件管理表を読み直す">↻</button></div><div id="lr-list"></div>';
+    after.parentNode.insertBefore(b, after.nextSibling);
+    $('lr-re').onclick = function () { 読む(true); };
+    return b;
+  }
+  function 描く(no, 行) {
+    var L = $('lr-list'), me = 番号を揃える(no), base = 親番号(no);
+    var hit = 行.filter(function (r) { return 親番号(r.denpyo) === base && !空(r.denpyo); });
+    if (!hit.length) { L.innerHTML = '<div style="padding:2px 8px 4px;color:#94a3b8">案件管理表に伝票番号 ' + esc(no) + ' の行はありません（関連会社の案件でなければ出ません）</div>'; return; }
+    // 伝票番号ごと（開いている伝票を先に、枝番はその後）
+    var 組 = {}, 順 = [];
+    hit.forEach(function (r) { var d = 番号を揃える(r.denpyo); if (!組[d]) { 組[d] = []; 順.push(d); } 組[d].push(r); });
+    順.sort(function (a, b) { return (a === me ? -1 : b === me ? 1 : (a < b ? -1 : 1)); });
+    var td = 'padding:1px 8px', h = '<table style="width:100%;border-collapse:collapse"><tr style="color:#64748b;font-size:11px"><td style="' + td + '">伝票番号</td><td>関連会社</td><td>品名</td><td style="text-align:right">数量</td><td style="text-align:right">単価(自社)</td><td style="text-align:right">金額(自社)</td><td style="' + td + '">税</td><td>状況</td></tr>';
+    順.forEach(function (d) {
+      var rows = 組[d], 本 = d === me, 計 = 0, 込 = 0, 抜 = 0;
+      rows.forEach(function (r) {
+        var a = 数(r.amtSelf), inc = 税込か(r), q = 空(r.qty) ? r.orderQty : r.qty, 値引 = a < 0 || /値引/.test(String(r.item || ''));
+        計 += a; if (inc) 込++; else 抜++;
+        h += '<tr style="border-top:1px solid #f3e8c4' + (本 ? '' : ';color:#64748b') + '"><td style="' + td + ';white-space:nowrap">' + (本 ? '<b>' + esc(r.denpyo) + '</b>' : esc(r.denpyo) + ' <span style="font-size:10px">（同じ案件）</span>') + '</td>'
+          + '<td style="white-space:nowrap">' + esc(会社[r._key] || r._key) + '</td><td>' + esc(String(r.item || '').slice(0, 40)) + '</td>'
+          + '<td style="text-align:right;white-space:nowrap">' + (空(q) ? '—' : esc(数(q).toLocaleString()) + esc(r.unit || '')) + '</td>'
+          + '<td style="text-align:right">' + esc(単価表示(r.unitSelf)) + '</td>'
+          + '<td style="text-align:right;font-weight:700' + (値引 ? ';color:#b91c1c' : '') + '">' + (空(r.amtSelf) || a === 0 ? '<span style="color:#b45309;font-weight:400">未入力</span>' : esc(円(a))) + '</td>'
+          + '<td style="' + td + '">' + (inc ? '税込' : '税抜') + '</td><td style="color:#64748b">' + esc(r.status || '') + '</td></tr>';
+      });
+      if (rows.length > 1) {
+        var 種 = 込 && 抜 ? '' : (込 ? '税込' : '税抜');
+        var 抜計 = 0; rows.forEach(function (r) { var a = 数(r.amtSelf); 抜計 += 税込か(r) ? Math.round(a / 1.1) : a; });
+        h += '<tr style="border-top:1px solid #e5d9a8' + (本 ? '' : ';color:#64748b') + '"><td colspan="5" style="' + td + ';text-align:right">' + esc(rows[0].denpyo) + ' の合計（値引き込み）</td><td style="text-align:right;font-weight:800">' + esc(円(計)) + '</td><td style="' + td + '">' + (種 || '混在（税抜で ' + esc(円(抜計)) + '）') + '</td><td></td></tr>';
+      }
+    });
+    L.innerHTML = h + '</table>';
+  }
+  var 今 = '';
+  function 読む(新しく) {
+    var r = window.FM現在, no = r && r.fields ? String(r.fields['伝票番号'] || '').trim() : '';
+    var b = 箱(); if (!b) return; 今 = no;
+    if (!no) { b.style.display = 'none'; return; }
+    var keys = 見る範囲(); if (!keys.length) { b.style.display = 'none'; return; }
+    b.style.display = ''; $('lr-st').textContent = '案件管理表を読んでいます…'; $('lr-list').innerHTML = '';
+    表を読む(keys, 新しく).then(function (行) { if (今 !== no) return; $('lr-st').textContent = ''; 描く(no, 行); })
+      .catch(function (e) { if (今 !== no) return; $('lr-st').textContent = '読めませんでした: ' + String(e && e.message || e); });
+  }
+  window.FM関連会社売価 = { 読む: 読む, 描く: 描く, 親番号: 親番号 };   // 試験用
+  window.addEventListener('fm-loaded', function () { setTimeout(function () { 読む(false); }, 700); });
+})();
+</script>
+<script>
 // TSUHAN-1（11/11 本多さん「プリントパックやグラフィックの情報を見て、発注金額と発注日、確定日を入れる項目。不備が一番まずいので分かるように」）
 //   参考価格の行の下に「🛒 通販発注」。メール（Hub GAS tsuhanOrders）から この伝票の注文を自動で並べ、不備は赤。手でも足せる（手配.通販 に保存）
 (function () {
