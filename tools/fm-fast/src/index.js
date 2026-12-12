@@ -74,6 +74,18 @@ async function 鍵で見る(vk, req, env) {
 // ------------------------------------------------------------ 誰が呼んだか（Apps Script の authorize_ と同じ判定）
 async function authorize(req, env) {
   const domains = String(env.ALLOWED_DOMAIN || 'tokiwap-group.com,tokiwap.co.jp').split(',').map(s => s.trim().toLowerCase()).filter(Boolean);
+  // BOXLOGIN-1（12/12）: Box でログインした人の通行証。Hub（会社 GAS）に確かめてもらう
+  if (req.hubSession && !req.idToken) {
+    const hk = 'hs:' + await sha256(String(req.hubSession)), h0 = mem.users.get(hk);
+    if (h0 && h0.exp > Date.now()) return h0;
+    const hub = env.HUB_URL || 'https://script.google.com/macros/s/AKfycbw9-8Nnq3jV9lCDUEf7JOvQM_yAy1ZYnOIab-TYP3TZ-BtH7RosxKSeXmr-FvkxMVhv/exec';
+    const r = await fetch(hub + '?action=hubSessionCheck', { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify({ action: 'hubSessionCheck', hubSession: req.hubSession }), redirect: 'follow' });
+    const j = await r.json().catch(() => ({}));
+    if (!j || !j.success || !j.email) throw new Error('サインインが必要です（Box のログインが切れました）');
+    const who = { email: String(j.email).toLowerCase(), exp: Math.min(Number(j.exp || 0), Date.now() + 30 * 60 * 1000) };
+    mem.users.set(hk, who);
+    return who;
+  }
   if (!req.idToken) throw new Error('サインインが必要です');
   const key = await sha256(String(req.idToken));
   const hit = mem.users.get(key);

@@ -42,6 +42,12 @@
     return 取得中;
   }
 
+  // BOXLOGIN-1: Box の通行証があれば先に使う（切れていれば fm-bridge が裏で取り直す）。無ければ今までどおり Google
+  function 資格() {
+    try { var o = JSON.parse(localStorage.getItem('hub_session') || 'null'); if (o && o.s && o.exp - Date.now() > 5 * 60 * 1000) return Promise.resolve({ s: o.s });
+      if (o && o.s) return FMを用意().then(function (f) { return (f && f.資格をもらう) ? f.資格をもらう() : { t: '' }; }).catch(function () { return { t: '' }; }); } catch (e) {}
+    return トークン().then(function (t) { return { t: t }; });
+  }
   // HUBAUTH-2（11/19 本多さん「問い合わせにちゃんとメールが入ってない」）: ログインが切れて Hub が断ったとき、
   //   黙って古い控えを出し続けないよう、上に赤い帯を出す。ログインし直すと（別の窓でも）この画面を読み直す
   var 帯を出した = false;
@@ -68,8 +74,8 @@
   function 断られたか(res) {
     try {
       return res.clone().text().then(function (t) {
-        if (/"error"\s*:\s*"(sign_in_required|sign_in_expired|not_company_account|invalid_api_key)"/.test(t.slice(0, 300))) {
-          try { localStorage.removeItem(置き場); } catch (e) {}
+        if (/"error"\s*:\s*"(sign_in_required|sign_in_expired|session_expired|bad_session|not_company_account|invalid_api_key)"/.test(t.slice(0, 300))) {
+          try { localStorage.removeItem(置き場); if (/session_expired|bad_session/.test(t.slice(0, 300))) localStorage.removeItem('hub_session'); } catch (e) {}
           切れた帯();
         }
       }).catch(function () {});
@@ -81,11 +87,11 @@
   g.fetch = function (input, init) {
     var url = '';
     try { url = typeof input === 'string' ? input : (input instanceof URL ? input.href : (input && input.url) || ''); } catch (e) {}
-    if (!url || !HUB.test(url)) return 元のfetch(input, init);
-    return トークン().then(function (t) {
+    if (!url || !HUB.test(url) || /[?&]hubpub=1/.test(url)) return 元のfetch(input, init);   // BOXLOGIN-1: ログイン前の公開の窓口はそのまま
+    return 資格().then(function (cr) {
       var u = new URL(url, location.href);
       u.searchParams.delete('apiKey');
-      if (t) u.searchParams.set('idToken', t); else 切れた帯();
+      if (cr.s) u.searchParams.set('hubSession', cr.s); else if (cr.t) u.searchParams.set('idToken', cr.t); else 切れた帯();
       var p = (input && typeof input === 'object' && !(input instanceof URL)) ? 元のfetch(new Request(u.toString(), input), init) : 元のfetch(u.toString(), init);
       return p.then(function (res) { 断られたか(res); return res; });
     });

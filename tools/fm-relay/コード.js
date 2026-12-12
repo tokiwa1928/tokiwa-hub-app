@@ -1431,6 +1431,19 @@ function authorize_(req) {
     return { email: 'dev@' + domains[0], dev: true };   // 開発中だけの抜け道
   }
 
+  // BOXLOGIN-1（12/12）: Box でログインした人の通行証（Hub が作ったもの）。Hub に確かめてもらう（鍵は配らない）。同じ通行証は期限まで覚える
+  if (req.hubSession && !req.idToken) {
+    var tok = String(req.hubSession), ck = 'hs_' + Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, tok, Utilities.Charset.UTF_8).map(function (b) { return ('0' + ((b + 256) % 256).toString(16)).slice(-2); }).join('');
+    var cache = CacheService.getScriptCache(), hit = cache.get(ck);
+    if (hit) return { email: hit };
+    var hub = props.getProperty('HUB_URL') || 'https://script.google.com/macros/s/AKfycbw9-8Nnq3jV9lCDUEf7JOvQM_yAy1ZYnOIab-TYP3TZ-BtH7RosxKSeXmr-FvkxMVhv/exec';
+    var hr = UrlFetchApp.fetch(hub, { method: 'post', contentType: 'text/plain', payload: JSON.stringify({ action: 'hubSessionCheck', hubSession: tok }), muteHttpExceptions: true, followRedirects: true });
+    var hj = {}; try { hj = JSON.parse(hr.getContentText()); } catch (e) {}
+    if (!hj || !hj.success || !hj.email) throw new Error('サインインが必要です（Box のログインが切れました）');
+    var left = Math.floor((Number(hj.exp || 0) - Date.now()) / 1000);
+    if (left > 30) cache.put(ck, String(hj.email).toLowerCase(), Math.min(left, 21600));
+    return { email: String(hj.email).toLowerCase(), box: true };
+  }
   if (!req.idToken) throw new Error('サインインが必要です');
 
   var info  = トークンの中身_(req.idToken, 'サインインを確認できませんでした');
