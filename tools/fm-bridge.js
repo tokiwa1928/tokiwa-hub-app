@@ -36,7 +36,7 @@
   }
   // HUBDB-1（11/21）: Hub のデータベース（Cloudflare D1）から読む操作。無い・古い・失敗のときは Apps Script へ
   //   止めたいとき: localStorage.setItem('hub_d1','off')
-  var D1で読む = { '写し_索引を配る': 1, '写し_差分': 1, '画面_一覧': 1, '写し_一覧': 1, '写し_読み込み': 1, 'D1_更新': 1, 'D1_状態': 1 };
+  var D1で読む = { '写し_索引を配る': 1, '写し_差分': 1, '画面_一覧': 1, '写し_一覧': 1, '写し_読み込み': 1, 'D1_更新': 1, 'D1_状態': 1, '製造_重なり': 1 };
   // 書いたあとに D1 を新しくする操作（recordId の場所）
   var 書く操作 = { '画面_保存': 0, '画面_外注保存': 0, '画面_削除': 0, '画面_Repeat登録': 0, '画面_流用新規': 0, '画面_新規案件': -1, '画面_新規段階': -1, '見積_受注化': -1, '見積_状態': -1, '見積_種別変更': -1 };
   function D1に知らせる(name, args, data) {
@@ -63,6 +63,7 @@
     '画面_recordIdで読む': ['recordId'],
     '画面_保存':           ['recordId', 'modId', 'fields', '元', '強制'],
     '写し_差分':           ['日付'],
+    '製造_重なり':         [],   // KASANARI-1（D1 だけ）
     '受注_集計':           ['条件'],   // JUCHU-SUM-1
     '画面_新規案件':       ['種別', '初期値'],
     '画面_新規段階':       ['案件ID', '種別', '初期値'],   // HUBMITSU-1: 初期値 { P番号, P番号ヒント }
@@ -312,7 +313,7 @@
       var body = { action: name, idToken: jwt };
       名.forEach(function (k, i) { body[k] = (args || [])[i]; });
       if (速い中継で(name, args)) {   // FAST-5: まず速い中継。fallback か通信の失敗なら Apps Script へ
-        var ctl = (typeof AbortController === 'function') ? new AbortController() : null; var tm = ctl ? setTimeout(function () { ctl.abort(); }, name === '写し_索引を配る' ? 30000 : 8000) : null;
+        var ctl = (typeof AbortController === 'function') ? new AbortController() : null; var tm = ctl ? setTimeout(function () { ctl.abort(); }, (name === '写し_索引を配る' || name === '製造_重なり') ? 30000 : 8000) : null;
         return fetch(速い中継, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify(body), signal: ctl ? ctl.signal : undefined })
           .then(function (res) { return res.text().then(function (t) { var r = null; try { r = JSON.parse(t); } catch (e) {} if (!r || (!r.ok && r.fallback)) throw new Error('FB'); return { status: res.status, text: function () { return Promise.resolve(t); } }; }); })
           .catch(function () { return fetch(中継, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify(body), redirect: 'follow' }); })

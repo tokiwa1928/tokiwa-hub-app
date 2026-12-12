@@ -163,7 +163,7 @@ async function 画面_recordIdで読む(env, recordId) {
 // ============================================================ HUBDB-1: Hub のデータ（Cloudflare D1）から返す
 //   取り込みは GitHub Actions「Hub DB 同期」（tools/fm-fast/sync.mjs）。10 分おきの差分＋保存直後の D1_更新 で新しくなる。
 //   返り値は Apps Script の中継（写し_索引を配る・写し_差分・画面_一覧・写し_一覧・写し_読み込み）と同じ形。
-const D1の操作 = ['写し_索引を配る', '写し_差分', '画面_一覧', '写し_一覧', '写し_読み込み', 'D1_更新', 'D1_状態'];
+const D1の操作 = ['写し_索引を配る', '写し_差分', '画面_一覧', '写し_一覧', '写し_読み込み', 'D1_更新', 'D1_状態', '製造_重なり'];
 
 async function D1で(env, req, who) {
   const db = env.DB, t0 = Date.now();
@@ -172,6 +172,37 @@ async function D1で(env, req, who) {
     const logs = await db.prepare('SELECT * FROM sync_log ORDER BY at DESC LIMIT 5').all();
     const idx = await db.prepare("SELECT made, COUNT(*) AS parts FROM blob WHERE name='index' GROUP BY made").first();
     return { ok: true, 件数: n && n.n, 最後の書き込み: n && n.last, 索引: idx, 記録: logs.results };
+  }
+  // KASANARI-1（12/12 本多さん「個々の時間の積み上げではなく、実績ベースの推論で。通し数・工程数・数量で重なりを見て、ずらして内製を増やす」）
+  //   受注を 1 件 1 行の小さな形にして返す（全項目は重いので D1 の中で数える）。まだ納品していないもの＋過去 1 年の納品済み（実績の線を出すため）
+  if (req.action === '製造_重なり') {
+    const x = new Date(Date.now() + 9 * 3600 * 1000 - 400 * 86400000);
+    const from = Number(x.getUTCFullYear() + String(x.getUTCMonth() + 1).padStart(2, '0') + String(x.getUTCDate()).padStart(2, '0'));
+    // 全項目の JSON は重いので、要る項目だけを D1 の中で取り出す（Worker の CPU を使わない）
+    const 頭 = ['伝票番号', '得意先コード', 'ユーザー名', '製品名', '品種', '起票日', '納期', '納品日', 'ロット契約単位', '合計数1', '外注コード', '製本加工'];
+    const 部 = []; for (let i = 0; i <= 9; i++) 部.push('実用数' + i, '色数' + i, '色MAX' + i, '紙質' + i, 'サイズ' + i, '横ミシン' + i, '縦ミシン' + i, 'ファイル穴' + i);
+    const 全 = 頭.concat(部);
+    const sel = 全.map((c, k) => "json_extract(fields, '$.\"" + c + "\"') AS c" + k).join(', ');
+    const r = await db.prepare("SELECT " + sel + " FROM juchu WHERE kihyo_n >= ? AND (kubun = '受注' OR kubun IS NULL OR kubun = '') AND fields NOT LIKE '%_大きすぎ%'").bind(from).all();
+    const n = v => { const k = Number(String(v == null ? '' : v).replace(/[,，\s]/g, '')); return isFinite(k) ? k : 0; };
+    const 有 = v => { v = String(v == null ? '' : v).trim(); return !!v && v !== '0' && v !== '無' && v !== 'なし'; };
+    const 列 = ['伝票番号', '得意先コード', 'ユーザー名', '製品名', '品種', '起票日', '納期', '納品日', '数量', '通し', '版', '工程', '外注', '紙'];
+    const 行 = [];
+    for (const row of (r.results || [])) {
+      const f = {}; 全.forEach((c, k) => { f[c] = row['c' + k]; });
+      let 通し = 0, 版 = 0, 工程 = 0; const 紙 = [];
+      for (let i = 0; i <= 9; i++) {
+        const 実 = n(f['実用数' + i]), 色 = n(f['色数' + i]), 色裏 = n(f['色MAX' + i]), 紙質 = String(f['紙質' + i] || '').trim();
+        if (!(実 || 色 || 紙質)) continue;
+        通し += 実; 版 += 色 + 色裏; 工程 += 1;   // パーツ 1 つ＝印刷 1 工程
+        ['横ミシン', '縦ミシン', 'ファイル穴'].forEach(c => { if (有(f[c + i])) 工程 += 1; });
+        if (紙質) 紙.push(紙質 + (f['サイズ' + i] ? ' ' + String(f['サイズ' + i]).split(/\r|\n/)[0] : ''));
+      }
+      if (有(f['製本加工'])) 工程 += 1;
+      行.push([f['伝票番号'] || '', f['得意先コード'] || '', f['ユーザー名'] || '', f['製品名'] || '', f['品種'] || '', f['起票日'] || '', f['納期'] || '', f['納品日'] || '',
+        n(f['ロット契約単位']) || n(f['合計数1']), 通し, 版, 工程, 有(f['外注コード']) ? 1 : 0, 紙.slice(0, 3).join(' / ')]);
+    }
+    return { ok: true, 源: 'D1', 列, 行, 件数: 行.length, ミリ秒: Date.now() - t0 };
   }
   if (req.action === '写し_索引を配る') {
     const r = await db.prepare("SELECT data FROM blob WHERE name='index' ORDER BY part").all();

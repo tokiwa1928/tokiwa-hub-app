@@ -1,0 +1,210 @@
+<!doctype html>
+<html lang="ja">
+<head><meta name="robots" content="noindex,nofollow,noarchive"><script src="hub-auth.js"></script>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>製造の重なり | Tokiwa Hub Tools</title>
+<!--
+  KASANARI-1（2026-12-12 本多さん「通し数・工程数・数量で重なりを見て、ずらして少しでも多く内製化する。
+    個々の時間の積み上げではなく、実績ベースの推論で。このくらいはできるだろう、のほうがいい」）
+  ・「できる線」＝ 過去 1 年、内製で 1 日（納品日）に回せていた量の 75%（4 日に 3 日はこれ以下で回っていた）
+  ・まだ納品していない受注を、納期（無ければ 起票＋品種の実績日数）の日に積む。線を超える日は赤
+  ・赤い日の内製の仕事 → 納期より前で線に余裕のある日へ「前倒しできる」を出す
+  ・外注の仕事 → その日に余裕があれば「内製に回せる」を出す
+  ・読むだけ。決めるのはトキワ印刷（本多さん）
+-->
+<script src="fm-bridge.js"></script>
+<style>
+  :root{ --ink:#1a1a1a; --line:#e0ddd6; --bg:#f4f3f0; --mut:#64748b; --acc:#0f766e; --red:#dc2626; --amb:#d97706; }
+  *{ box-sizing:border-box; }
+  body{ margin:0; font-family:'Yu Gothic','Hiragino Kaku Gothic ProN','Meiryo',sans-serif; background:var(--bg); color:var(--ink); font-size:13px; }
+  header{ background:#1a1a1a; color:#fff; padding:10px 18px; display:flex; align-items:center; gap:12px; flex-wrap:wrap; }
+  header .logo{ font-weight:800; font-size:14px; } header .logo b{ color:#a3e635; }
+  header .tname{ font-size:16px; font-weight:800; }
+  header .st{ margin-left:auto; font-size:11px; color:#cbd5e1; }
+  main{ max-width:1200px; margin:14px auto; padding:0 14px; }
+  .sec{ background:#fff; border:1px solid var(--line); border-radius:8px; padding:.8rem 1rem; margin-bottom:.7rem; }
+  .sec h2{ font-size:14px; margin:0 0 .5rem; }
+  .row{ display:flex; gap:8px 14px; flex-wrap:wrap; align-items:center; }
+  select,button{ font:inherit; font-size:13px; padding:4px 8px; border:1px solid #cbd5e1; border-radius:5px; background:#fff; cursor:pointer; }
+  .why{ font-size:12px; color:#334155; line-height:1.7; }
+  .chart{ display:flex; align-items:flex-end; gap:3px; height:200px; position:relative; border-bottom:1px solid #94a3b8; overflow-x:auto; padding-top:16px; }
+  .col{ flex:1 0 34px; display:flex; flex-direction:column; justify-content:flex-end; align-items:stretch; cursor:pointer; position:relative; height:100%; }
+  .col .bar{ background:#99f6e4; border-radius:3px 3px 0 0; }
+  .col .bar.out{ background:#fde68a; }
+  .col.over .bar.in{ background:#fca5a5; }
+  .col.sel{ outline:2px solid var(--acc); }
+  .col .v{ font-size:10px; text-align:center; color:#334155; }
+  .lbls{ display:flex; gap:3px; overflow-x:auto; }
+  .lbls div{ flex:1 0 34px; font-size:10.5px; text-align:center; color:var(--mut); }
+  .lbls div.we{ color:#b91c1c; }
+  .lim{ position:absolute; left:0; right:0; border-top:2px dashed var(--red); pointer-events:none; }
+  .lim span{ position:absolute; right:2px; top:-16px; font-size:10.5px; color:var(--red); background:#fff; padding:0 3px; }
+  table{ width:100%; border-collapse:collapse; }
+  th{ text-align:left; background:#f1f5f9; color:#475569; padding:4px 6px; font-size:11.5px; white-space:nowrap; }
+  td{ padding:3px 6px; border-top:1px solid #eef2f7; white-space:nowrap; }
+  td.n, th.n{ text-align:right; font-variant-numeric:tabular-nums; }
+  .tag{ display:inline-block; padding:0 6px; border-radius:3px; font-size:11px; font-weight:700; }
+  .t-mv{ background:#dcfce7; color:#166534; } .t-in{ background:#e0f2fe; color:#075985; } .t-ng{ background:#fee2e2; color:#991b1b; }
+  .scroll{ max-height:460px; overflow:auto; }
+  .legend span{ display:inline-flex; align-items:center; gap:4px; margin-right:12px; font-size:11.5px; color:var(--mut); }
+  .legend i{ width:12px; height:10px; display:inline-block; border-radius:2px; }
+</style>
+</head>
+<body>
+<header><span class="logo">Tokiwa <b>Hub</b></span><span class="tname">🏭 製造の重なり</span><span id="fm-signin"></span><span class="st" id="st">読み込み中…</span></header>
+<main>
+  <div class="sec">
+    <div class="row" style="margin-bottom:6px">
+      <label>物差し <select id="m"><option value="通し">通し数</option><option value="工程">工程数</option><option value="版">版の数（色数）</option><option value="件">件数</option></select></label>
+      <label>先の日数 <select id="days"><option>15</option><option selected>25</option><option>40</option></select></label>
+      <span class="legend"><span><i style="background:#99f6e4"></i>内製</span><span><i style="background:#fde68a"></i>外注</span><span><i style="background:#fca5a5"></i>線を超えた日の内製</span><span><i style="border-top:2px dashed #dc2626;height:0"></i>できる線（実績）</span></span>
+    </div>
+    <div class="chart" id="chart"></div>
+    <div class="lbls" id="lbls"></div>
+    <div class="why" id="base" style="margin-top:6px"></div>
+  </div>
+  <div class="sec">
+    <h2 id="dayh">日を押すと、その日の仕事と、ずらせる先が出ます</h2>
+    <div class="scroll" id="day"></div>
+  </div>
+  <div class="sec">
+    <h2>ずらす案（線を超える日 → 余裕のある日）と、内製に回せる外注</h2>
+    <div class="scroll" id="plan"></div>
+  </div>
+  <div class="sec">
+    <h2>月ごとの実績（繁忙期・閑散期）</h2>
+    <div class="scroll" id="month"></div>
+  </div>
+</main>
+<script>
+(function () {
+  'use strict';
+  var $ = function (id) { return document.getElementById(id); };
+  var esc = function (s) { return String(s == null ? '' : s).replace(/[&<>"]/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]; }); };
+  function 日(s) { var m = /^(\d{1,2})\/(\d{1,2})\/(\d{4})/.exec(String(s || '')); return m ? new Date(+m[3], +m[1] - 1, +m[2]) : null; }
+  function ymd(d) { return d.getFullYear() + '-' + ('0' + (d.getMonth() + 1)).slice(-2) + '-' + ('0' + d.getDate()).slice(-2); }
+  function md(d) { return (d.getMonth() + 1) + '/' + d.getDate(); }
+  var 休日 = {};
+  function 営業日か(d) { var w = d.getDay(); return w !== 0 && w !== 6 && !休日[ymd(d)]; }
+  function 次の営業日(d, n) { var x = new Date(d.getTime()), k = 0, s = n < 0 ? -1 : 1; n = Math.abs(n); while (k < n) { x.setDate(x.getDate() + s); if (営業日か(x)) k++; } return x; }
+  function 営業日数(a, b) { var n = 0, d = new Date(a.getTime()); while (d < b) { d.setDate(d.getDate() + 1); if (営業日か(d)) n++; if (n > 300) break; } return n; }
+  function 分位(a, p) { if (!a.length) return 0; var s = a.slice().sort(function (x, y) { return x - y; }); return s[Math.min(s.length - 1, Math.ceil(p * s.length) - 1)]; }
+  function 中央(a) { return 分位(a, 0.5); }
+  var 今日 = new Date(); 今日.setHours(0, 0, 0, 0);
+  var 得意先名 = {}; try { var mm = JSON.parse(localStorage.getItem('fm_master_得意先マスタ') || 'null'); (mm && mm.行 || []).forEach(function (r) { 得意先名[String(r['得意先コード'])] = String(r['得意先名'] || ''); }); } catch (e) {}
+
+  var 仕事 = [], 実績 = [], 線 = {}, 古い未納 = 0, 日々 = [], 選んだ = null;
+  function 値(j, m) { return m === '件' ? 1 : (j[m] || 0); }
+
+  function 組む(res) {
+    var P = {}; res.列.forEach(function (c, i) { P[c] = i; });
+    var 起納 = {};   // 品種 → 起票→納品 の営業日（納期が無い伝票の置き場所を決めるため）
+    res.行.forEach(function (r) {
+      var j = { no: r[P['伝票番号']], 得意先: 得意先名[r[P['得意先コード']]] || r[P['得意先コード']], ユーザー: r[P['ユーザー名']], 品: r[P['製品名']], 品種: r[P['品種']] || '',
+        起票: 日(r[P['起票日']]), 納期: 日(r[P['納期']]), 納品: 日(r[P['納品日']]), 数量: r[P['数量']], 通し: r[P['通し']], 版: r[P['版']], 工程: r[P['工程']], 外注: !!r[P['外注']], 紙: r[P['紙']] };
+      if (!j.起票) return;
+      if (j.納品) { 実績.push(j); if (j.納品 >= j.起票) { var k = 営業日数(j.起票, j.納品); if (k <= 60) (起納[j.品種] = 起納[j.品種] || []).push(k); } }
+      else if ((今日 - j.起票) / 86400000 <= 120) 仕事.push(j); else 古い未納++;
+    });
+    var 全起納 = [].concat.apply([], Object.keys(起納).map(function (k) { return 起納[k]; }));
+    仕事.forEach(function (j) {
+      var d = j.納期, 推 = false;
+      if (!d) { var L = (起納[j.品種] && 起納[j.品種].length >= 5) ? 起納[j.品種] : 全起納; d = 次の営業日(j.起票, 中央(L) || 10); 推 = true; }
+      while (!営業日か(d)) d = 次の営業日(d, -1);
+      j.日 = d; j.推 = 推;
+    });
+    // できる線: 過去 1 年、内製の納品があった営業日の合計の 75%
+    var 一年前 = new Date(今日.getTime() - 365 * 86400000), by = {};
+    実績.forEach(function (j) { if (j.外注 || j.納品 < 一年前 || !営業日か(j.納品)) return; var k = ymd(j.納品); var o = by[k] = by[k] || { 通し: 0, 工程: 0, 版: 0, 件: 0 }; o.通し += j.通し; o.工程 += j.工程; o.版 += j.版; o.件 += 1; });
+    var 日別 = Object.keys(by).map(function (k) { return by[k]; });
+    ['通し', '工程', '版', '件'].forEach(function (m) { 線[m] = { 線: 分位(日別.map(function (o) { return o[m]; }), 0.75), 中央: 中央(日別.map(function (o) { return o[m]; })), 日数: 日別.length }; });
+  }
+
+  function 描く() {
+    var m = $('m').value, n = Number($('days').value) || 25, L = 線[m] || { 線: 0 };
+    日々 = []; var d = new Date(今日.getTime()); if (!営業日か(d)) d = 次の営業日(d, 1);
+    var 遅れ = { 日: null, 遅れ: true, in: [], out: [] };
+    仕事.forEach(function (j) { if (j.日 < 今日) (j.外注 ? 遅れ.out : 遅れ.in).push(j); });
+    for (var i = 0; i < n; i++) { 日々.push({ 日: new Date(d.getTime()), in: [], out: [] }); d = 次の営業日(d, 1); }
+    var 鍵 = {}; 日々.forEach(function (x) { 鍵[ymd(x.日)] = x; });
+    仕事.forEach(function (j) { var x = 鍵[ymd(j.日)]; if (x) (j.外注 ? x.out : x.in).push(j); });
+    日々.forEach(function (x) { x.内 = x.in.reduce(function (s, j) { return s + 値(j, m); }, 0); x.外 = x.out.reduce(function (s, j) { return s + 値(j, m); }, 0); x.over = L.線 > 0 && x.内 > L.線; });
+    var 最大 = Math.max(L.線 * 1.3, 1); 日々.forEach(function (x) { 最大 = Math.max(最大, x.内 + x.外); });
+    var H = 184, fmt = function (v) { return v >= 10000 ? (Math.round(v / 1000) / 10) + '万' : Math.round(v).toLocaleString(); };
+    $('chart').innerHTML = 日々.map(function (x, i) {
+      return '<div class="col' + (x.over ? ' over' : '') + (選んだ === i ? ' sel' : '') + '" data-i="' + i + '" title="' + md(x.日) + '　内製 ' + fmt(x.内) + '（' + x.in.length + ' 件）／外注 ' + fmt(x.外) + '（' + x.out.length + ' 件）">'
+        + '<div class="v">' + (x.内 ? fmt(x.内) : '') + '</div>'
+        + (x.外 ? '<div class="bar out" style="height:' + Math.max(2, x.外 / 最大 * H) + 'px"></div>' : '')
+        + '<div class="bar in" style="height:' + (x.内 ? Math.max(2, x.内 / 最大 * H) : 0) + 'px"></div></div>'; }).join('')
+      + (L.線 ? '<div class="lim" style="bottom:' + (L.線 / 最大 * H) + 'px"><span>できる線 ' + fmt(L.線) + '</span></div>' : '');
+    $('lbls').innerHTML = 日々.map(function (x) { return '<div' + (x.日.getDay() === 1 ? ' class="we"' : '') + '>' + md(x.日) + '<br>' + '日月火水木金土'[x.日.getDay()] + '</div>'; }).join('');
+    Array.prototype.forEach.call($('chart').querySelectorAll('.col'), function (c) { c.onclick = function () { 選んだ = Number(c.getAttribute('data-i')); 描く(); }; });
+    var 名 = { 通し: '通し数', 工程: '工程数', 版: '版の数', 件: '件数' }[m];
+    $('base').innerHTML = 'できる線 ＝ 過去 1 年、<b>内製</b>で 1 日（納品日）に回せていた' + 名 + 'の 75%（' + L.日数 + ' 日の実績。中央は ' + fmt(L.中央) + '）。'
+      + 'まだ納品していない受注 ' + 仕事.length + ' 件を、納期の日に積んでいます（納期が空のものは 起票＋品種の実績日数で推定 ' + 仕事.filter(function (j) { return j.推; }).length + ' 件）。'
+      + (遅れ.in.length + 遅れ.out.length ? '<br><span style="color:#b91c1c">納期を過ぎて納品日が入っていない受注 ' + (遅れ.in.length + 遅れ.out.length) + ' 件（下の表の先頭）。</span>' : '')
+      + (古い未納 ? '　起票から 120 日を超えて納品日が空の伝票 ' + 古い未納 + ' 件は除いています。' : '');
+    日の表(遅れ); 案();
+  }
+
+  function 行(j, extra) {
+    return '<tr><td>' + esc(j.no) + '</td><td>' + esc(j.得意先 || '') + (j.ユーザー ? '／' + esc(j.ユーザー) : '') + '</td><td>' + esc(j.品) + '</td><td class="n">' + (j.数量 ? Number(j.数量).toLocaleString() : '') + '</td><td class="n">' + (j.通し ? j.通し.toLocaleString() : '') + '</td><td class="n">' + (j.工程 || '') + '</td><td class="n">' + (j.版 || '') + '</td><td>' + esc(j.紙 || '') + '</td><td>' + (j.納期 ? md(j.納期) : '<span style="color:#94a3b8">（推定 ' + md(j.日) + '）</span>') + '</td><td>' + (j.外注 ? '<span class="tag" style="background:#fef3c7;color:#92400e">外注</span>' : '内製') + '</td><td>' + (extra || '') + '</td></tr>';
+  }
+  var 頭 = '<table><thead><tr><th>伝票</th><th>得意先／ユーザー</th><th>製品名</th><th class="n">数量</th><th class="n">通し</th><th class="n">工程</th><th class="n">版</th><th>紙</th><th>納期</th><th>内外</th><th>ずらす先・内製化</th></tr></thead><tbody>';
+
+  // 線に余裕のある日（その日より前・今日以降）。前倒しだけ（納期は動かさない）
+  function 余裕の日(j, m, 前) { var L = (線[m] || {}).線 || 0; if (!L) return null; var v = 値(j, m);
+    for (var i = 0; i < 日々.length; i++) { var x = 日々[i]; if (x.日 >= 前) break; if (x.内 + v <= L) return x; } return null; }
+  function 日の表(遅れ) {
+    var m = $('m').value;
+    if (選んだ == null) { var L0 = 遅れ.in.concat(遅れ.out); $('dayh').textContent = L0.length ? '納期を過ぎて納品日が入っていない受注（日を押すと、その日の仕事）' : '日を押すと、その日の仕事と、ずらせる先が出ます'; $('day').innerHTML = L0.length ? 頭 + L0.map(function (j) { return 行(j, '<span class="tag t-ng">納品日を入れるか、納期を直す</span>'); }).join('') + '</tbody></table>' : ''; return; }
+    var x = 日々[選んだ]; if (!x) return;
+    $('dayh').textContent = md(x.日) + '（' + '日月火水木金土'[x.日.getDay()] + '）の仕事　内製 ' + x.in.length + ' 件・外注 ' + x.out.length + ' 件' + (x.over ? '　— できる線を超えています' : '');
+    var L = x.in.slice().sort(function (a, b) { return 値(b, m) - 値(a, m); }).map(function (j) { var t = x.over ? 余裕の日(j, m, x.日) : null; return 行(j, t ? '<span class="tag t-mv">→ ' + md(t.日) + ' に前倒しできる</span>' : ''); })
+      .concat(x.out.map(function (j) { var L2 = (線[m] || {}).線 || 0; return 行(j, (L2 && x.内 + 値(j, m) <= L2) ? '<span class="tag t-in">この日なら内製で入る</span>' : ''); }));
+    $('day').innerHTML = 頭 + L.join('') + '</tbody></table>';
+  }
+  function 案() {
+    var m = $('m').value, L = (線[m] || {}).線 || 0, out = [];
+    if (!L) { $('plan').innerHTML = '<div class="why">実績が足りず、できる線が出せません</div>'; return; }
+    // 試しに動かした量を足しながら、超えた日から大きい順に前倒し先を探す
+    var 仮 = 日々.map(function (x) { return x.内; });
+    日々.forEach(function (x, i) { if (仮[i] <= L) return;
+      x.in.slice().sort(function (a, b) { return 値(b, m) - 値(a, m); }).forEach(function (j) { if (仮[i] <= L) return; var v = 値(j, m);
+        for (var k = 0; k < i; k++) { if (仮[k] + v <= L) { 仮[k] += v; 仮[i] -= v; out.push(行(j, '<span class="tag t-mv">' + md(x.日) + ' → ' + md(日々[k].日) + '</span>')); return; } }
+        out.push(行(j, v > L ? '<span class="tag t-ng">1 件で線を超える大きい仕事（前の日から分けて刷る）</span>' : '<span class="tag t-ng">' + md(x.日) + ' 前に空きなし（外注・納期の相談）</span>')); }); });
+    var 内製化 = [];
+    日々.forEach(function (x, i) { x.out.forEach(function (j) { var v = 値(j, m);
+      for (var k = 0; k <= i; k++) { if (仮[k] + v <= L) { 仮[k] += v; 内製化.push(行(j, '<span class="tag t-in">' + md(日々[k].日) + ' なら内製で入る</span>')); return; } } }); });
+    $('plan').innerHTML = (out.length || 内製化.length) ? 頭 + out.join('') + 内製化.join('') + '</tbody></table><div class="why" style="padding:4px 6px">前倒しは納期より前の日だけ。案は上から順に試しに動かした結果です（決めるのは人）。外注の内製化は、印刷方式・機械が合うかを確かめてから。</div>'
+      : '<div class="why">この期間、できる線を超える日はありません。' + (仕事.some(function (j) { return j.外注; }) ? '' : '') + '</div>';
+  }
+
+  function 月の表() {
+    var by = {}; 実績.forEach(function (j) { var k = j.納品.getFullYear() + '-' + ('0' + (j.納品.getMonth() + 1)).slice(-2); var o = by[k] = by[k] || { 件: 0, 通し: 0, 工程: 0, 外件: 0, 日: {} }; if (j.外注) { o.外件++; return; } o.件++; o.通し += j.通し; o.工程 += j.工程; o.日[ymd(j.納品)] = 1; });
+    var ks = Object.keys(by).sort().slice(-13), 平均 = ks.reduce(function (s, k) { return s + by[k].通し; }, 0) / (ks.length || 1);
+    $('month').innerHTML = '<table><thead><tr><th>月</th><th class="n">内製 件数</th><th class="n">内製 通し</th><th class="n">内製 工程</th><th class="n">外注 件数</th><th class="n">外注の割合</th><th></th></tr></thead><tbody>'
+      + ks.map(function (k) { var o = by[k], r = o.通し / (平均 || 1), w = Math.round(r * 120);
+        return '<tr><td>' + k + '</td><td class="n">' + o.件 + '</td><td class="n">' + o.通し.toLocaleString() + '</td><td class="n">' + o.工程 + '</td><td class="n">' + o.外件 + '</td><td class="n">' + (o.件 + o.外件 ? Math.round(o.外件 / (o.件 + o.外件) * 100) + '%' : '') + '</td><td><span style="display:inline-block;height:9px;width:' + w + 'px;background:' + (r > 1.2 ? '#fca5a5' : r < 0.8 ? '#bae6fd' : '#99f6e4') + '"></span> ' + (r > 1.2 ? '<b style="color:#b91c1c">繁忙</b>' : r < 0.8 ? '<b style="color:#0369a1">閑散</b>' : '') + '</td></tr>'; }).join('')
+      + '</tbody></table><div class="why" style="padding:4px 6px">納品月で集計。繁忙＝内製の通しが 13 か月平均の 1.2 倍超、閑散＝0.8 倍未満。閑散の月に寄せられる仕事（定期物・在庫品）を前もって入れると、山がならせます。</div>';
+  }
+
+  function 読む() {
+    $('st').textContent = 'Hub のデータベースから受注を読んでいます…';
+    FM.呼ぶ('製造_重なり', []).then(function (res) {
+      if (!res || !res.行) throw new Error('読めませんでした');
+      仕事 = []; 実績 = []; 古い未納 = 0; 組む(res); 描く(); 月の表();
+      $('st').textContent = '受注 ' + res.件数.toLocaleString() + ' 件（' + (res.源 || '') + '・' + (res.ミリ秒 || '') + 'ms）';
+    }).catch(function (e) { $('st').textContent = String(e.message || e); });
+  }
+  $('m').onchange = function () { 選んだ = null; 描く(); }; $('days').onchange = function () { 選んだ = null; 描く(); };
+  try { var db = JSON.parse(localStorage.getItem('murayama_v15') || 'null'); (db && db.holidays || []).forEach(function (h) { var d = typeof h === 'string' ? h : (h && h.date); if (d) 休日[String(d).slice(0, 10)] = 1; }); } catch (e) {}
+  window.__kasanari = { 組む: 組む, 描く: 描く, 月の表: 月の表 };   // 動作確認用
+  FM.サインインのボタンを置く($('fm-signin'));
+  if (FM.名乗っている()) 読む(); else $('st').textContent = '右上でサインインしてください';
+  window.addEventListener('fm-signin', function () { if (FM.名乗っている()) 読む(); });
+})();
+</script>
+</body>
+</html>
