@@ -1205,7 +1205,7 @@ setTimeout(_removeBootLoader_, 5000);
     <!-- 【営業】グループ -->
     <div class="tb-group" data-label="営業">
       <!-- TODO-1: 問い合わせ管理 が表の画面。メール・スキャン・LINE は「箱」（流入元）。元の 問い合わせ ボタンは内部の遷移用に隠して残す -->
-      <button class="tb-btn" data-page="todo" onclick="swPage('todo',this)" draggable="true" title="📋 問い合わせ管理（届いたものを種類別に。ここを見て作業する）">📋 問い合わせ管理</button>
+      <button class="tb-btn" data-page="todo" onclick="swPage('todo',this)" draggable="true" title="📋 問い合わせ管理（届いたものを種類別に。ここを見て作業する）">📋 問い合わせ管理<span id="vendor-urgent-badge" hidden title="外注から返事が要るもの" style="margin-left:4px;background:#dc2626;color:#fff;border-radius:9px;padding:0 6px;font-size:11px;font-weight:900"></span></button>
       <button class="tb-btn" data-page="recvbox" onclick="swPage('recvbox',this)" draggable="true" title="📥 受信箱（届いたものの箱。メール・スキャン・FAX・LINE をタブで。何かあったときに見る）">📥 受信箱</button>
       <button class="tb-btn" data-page="inquiry" onclick="swPage('inquiry',this)" style="display:none !important" aria-hidden="true" tabindex="-1" title="📨 問い合わせ管理">📨 問い合わせ</button>
       <button class="tb-btn" data-page="project" onclick="swPage('project',this)" draggable="true" title="📁 案件管理">📁 案件管理</button>
@@ -57441,6 +57441,37 @@ function _todoFixBin_(id, bin, sel){ var q=(DB.inquiries||[]).find(function(x){ 
   if(!a){ if(sel) sel.value=_inqBin_(q); return; }
   _inqSetBin_(id, bin, a==='2'?'domain':a==='3'?'one':'sender'); _todoRefresh_(); }
 function _todoAssign_(id){ var q=(DB.inquiries||[]).find(function(x){ return x&&x.id===id; }); if(!q) return; var v=prompt('担当者', q.assignee||((currentAuth&&currentAuth.userName)||'')); if(v==null) return; _inqPatch_(q, { assignee:String(v).trim() }); _todoRefresh_(); }
+// ═══ VENDOR-URGENT-1（12/12 本多さん「重要・返信が要るメールが外注から届いたら、早く返信しないといけないので、どこかに表れてすぐ対応したい」）═══
+//   AI が「差出人＝外注」「返事＝急ぎ／要」と読んだもの（まだ返していないもの）を、問い合わせ管理のいちばん上に赤い帯で出す。
+//   AI の読みが無い古いものは、見積受領で「至急・ご確認・不備…」の言葉があるものを拾う。上の 📋 問い合わせ管理 のボタンにも件数を出す
+function _vendorUrgentList_(){
+  var now=Date.now(), lim=now-14*86400000, W=/(至急|急ぎ|本日中|ご確認(ください|をお願い)|ご返信|ご回答|お返事|不備|再入稿|差し替え|エラー|期限|締切|間に合わ)/;
+  return _todoItems_().filter(function(q){ var st=_todoStep_(q); if(st==='done'||st==='sent'||st==='parked') return false;
+    var t=new Date(q.received_at||q.createdAt||0).getTime(); if(!(t>=lim)) return false;
+    var a=q.ai_triage||{};
+    if(a.party) return a.party==='外注' && (a.reply==='急ぎ'||a.reply==='要');
+    return _inqBin_(q)==='見積受領' && W.test(String(q.subject||'')+' '+String(q.body||'').slice(0,1500)); })
+  .map(function(q){ var a=q.ai_triage||{}; return { q:q, hot:(a.reply==='急ぎ'||!a.party)?1:0, t:new Date(q.received_at||q.createdAt||0).getTime() }; })
+  .sort(function(x,y){ return (y.hot-x.hot)||(x.t-y.t); });
+}
+function _vendorUrgentBar_(){
+  var L=_vendorUrgentList_(); try{ var bd=document.getElementById('vendor-urgent-badge'); if(bd){ bd.textContent=L.length?String(L.length):''; bd.hidden=!L.length; } }catch(e){}
+  if(!L.length) return ''; var esc=_inqEsc_, now=Date.now();
+  var ago=function(t){ var h=Math.floor((now-t)/3600000); return h<1?'1 時間以内':h<24?h+' 時間前':Math.floor(h/24)+' 日前'; };
+  return '<div style="border:2px solid #dc2626;background:#fef2f2;padding:8px 12px;margin:0 0 10px"><div style="font-weight:900;color:#b91c1c;font-size:15px">🔴 外注から返事が要るもの '+L.length+' 件（早めに返信）</div>'
+    +L.slice(0,8).map(function(o){ var q=o.q, a=q.ai_triage||{}, id=esc(q.id);
+      return '<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;padding:5px 0;border-top:1px solid #fecaca;font-size:13px">'
+        +'<b style="color:'+(o.hot?'#b91c1c':'#9a3412')+';white-space:nowrap">'+(o.hot?'急ぎ':'返事要')+'</b>'
+        +'<span style="white-space:nowrap;color:#64748b">'+ago(o.t)+'</span>'
+        +'<b>'+esc(q.from_company||q.from_name||q.from_email||'')+'</b>'
+        +'<span style="flex:1;min-width:12em">'+esc(String(q.subject||'').slice(0,60))+(a.task?'<span style="color:#7c2d12">　→ '+esc(a.task)+'</span>':'')+'</span>'
+        +'<button class="btn" style="background:#dc2626;color:#fff;border:2px solid #dc2626;font-weight:900;font-size:12.5px;padding:4px 10px" onclick="event.stopPropagation();_todoReply_(\''+id+'\');_inqFlowSet_(\''+id+'\',\'sent\',{method:\'mail\',sentAt:new Date().toISOString()})">✍ 返信する</button>'
+        +'<button class="btn" style="font-size:12px;padding:4px 8px" onclick="event.stopPropagation();openInquiryDetail(\''+id+'\')">開く</button>'
+        +'<button class="btn" title="返事が要らなかったとき" style="font-size:12px;padding:4px 8px" onclick="event.stopPropagation();_inqFlowSet_(\''+id+'\',\'done\')">✓ 返事不要</button></div>'; }).join('')
+    +(L.length>8?'<div style="font-size:12px;color:#b91c1c;padding-top:4px">ほか '+(L.length-8)+' 件</div>':'')+'</div>';
+}
+// 開いた直後と 10 分ごとに、ボタンの件数だけ数え直す（問い合わせ管理を開いていなくても気づけるように）
+try{ setTimeout(function(){ try{ _vendorUrgentBar_(); }catch(e){} }, 8000); setInterval(function(){ try{ _vendorUrgentBar_(); }catch(e){} }, 600000); }catch(e){}
 function renderTodoPage(){
   var root=document.getElementById('todo-root'); if(!root) return; try{ _omakaseRun_(); }catch(e){} var esc=_inqEsc_; window._todoCaseTick_=(window._todoCaseTick_||0)+1;
   var items=_todoItems_(), T=window._todoType_||'', S=window._todoStepF_==null?'':window._todoStepF_, kw=String(window._todoQ_||'').toLowerCase(), mine=!!window._todoMine_, allP=!!window._todoAllPeriod_, me=(currentAuth&&currentAuth.userName)||'';
@@ -57520,6 +57551,7 @@ function renderTodoPage(){
     +(list.length>MAX?'<div style="font-size:12px;color:#64748b;margin-top:6px">'+list.length+' 件のうち新しい '+MAX+' 件を出しています。種類・工程・検索で絞ってください</div>':'')
     +'<div style="font-size:11.5px;color:#64748b;margin-top:8px">行をクリックすると詳細（元のメール・スキャン・LINE と、送信元のアドレスやグループ名）が開きます。参考（控え）・迷惑は 問い合わせ管理 には出ません（メール管理などの箱で見られます）。</div>';
   h+=_todoRecon_();
+  try{ h=_vendorUrgentBar_()+h; }catch(e){}
   root.innerHTML=h;
   if(window._todoFocus_){ var fid=window._todoFocus_; setTimeout(function(){ try{ var tr=root.querySelector('tr[data-todo="'+String(fid).replace(/"/g,'')+'"]'); if(tr) tr.scrollIntoView({ block:'center' }); }catch(e){} }, 50); }
 }
