@@ -57407,6 +57407,9 @@ function _todoBtn_(q){
   if(st===''){ if(F.direct) return noMail?b('✓ 対応した', "_inqFlowSet_('"+id+"','done')", '電話などで対応したら完了にします'):b(F.make, F.makeJs(id)+";_inqFlowSet_('"+id+"','sent',{method:'mail',sentAt:new Date().toISOString()})", '返信の下書きを開きます。送ったら「送れたか確認」へ');
     return b(F.make, F.makeJs(id)+";_inqFlowSet_('"+id+"','working')", '別の画面で作ります。できたらここに戻って確認 → 返信'); }
   if(st==='working') return b('✓ できた', "_inqFlowSet_('"+id+"','made')", F.name+'ができたら押します（伝票を保存すると自動で進みます）')+' '+b('↗ もう一度開く', F.makeJs(id), '作業の画面をもう一度開く', 1);
+  var om=fl.omakase; if(om && !om.rejected && (st==='made'||(st===''&&om.kind==='none'))){ var omBox='<div style="font-size:12px;font-weight:800;margin-bottom:4px;padding:3px 8px;border-left:4px solid '+(om.warn?'#b45309':'#7c3aed')+';background:'+(om.warn?'#fffbeb':'#f5f3ff')+';color:'+(om.warn?'#92400e':'#4c1d95')+';white-space:pre-wrap">🤖 おまかせで準備：'+_inqEsc_(om.say||'')+'</div>';
+    if(om.kind==='none') return omBox+b(F.make, F.makeJs(id)+";_inqFlowSet_('"+id+"','working')", '自分で選んで進めます');
+    return omBox+b('✅ これでよい（進める）', "_omakaseOk_('"+id+"')", '中身を確かめて押します。送る・書き換えるのはこのあとです')+' '+b('✋ 違う', "_omakaseNo_('"+id+"')", 'この準備を使わず、自分で進めます', 1); }
   if(st==='made') return b('👀 確認して承認', "_inqFlowApprove_('"+id+"')", F.name+'と仕様を見て、これでよければ承認（それまでは下書き）');
   if(st==='approved') return b('📤 送る（'+(meth==='fax'?'FAX':meth==='mail'?'メール':'メール／FAX')+'）', "_inqFlowSend_('"+id+"')", '元の送信元へ返信します。覚えている送り方: '+(meth||'まだなし'));
   if(st==='sent') return b('☑ 送れたか確認した', "_inqFlowSentCheck_('"+id+"')", '送れたことを確かめて完了にします');
@@ -57439,7 +57442,7 @@ function _todoFixBin_(id, bin, sel){ var q=(DB.inquiries||[]).find(function(x){ 
   _inqSetBin_(id, bin, a==='2'?'domain':a==='3'?'one':'sender'); _todoRefresh_(); }
 function _todoAssign_(id){ var q=(DB.inquiries||[]).find(function(x){ return x&&x.id===id; }); if(!q) return; var v=prompt('担当者', q.assignee||((currentAuth&&currentAuth.userName)||'')); if(v==null) return; _inqPatch_(q, { assignee:String(v).trim() }); _todoRefresh_(); }
 function renderTodoPage(){
-  var root=document.getElementById('todo-root'); if(!root) return; var esc=_inqEsc_; window._todoCaseTick_=(window._todoCaseTick_||0)+1;
+  var root=document.getElementById('todo-root'); if(!root) return; try{ _omakaseRun_(); }catch(e){} var esc=_inqEsc_; window._todoCaseTick_=(window._todoCaseTick_||0)+1;
   var items=_todoItems_(), T=window._todoType_||'', S=window._todoStepF_==null?'':window._todoStepF_, kw=String(window._todoQ_||'').toLowerCase(), mine=!!window._todoMine_, allP=!!window._todoAllPeriod_, me=(currentAuth&&currentAuth.userName)||'';
   var now=Date.now(), lim=now-45*86400000, dlim=now-14*86400000;
   var tm=function(q){ var t=new Date(q.received_at||q.createdAt||0).getTime(); return isNaN(t)?0:t; };
@@ -57683,6 +57686,55 @@ function _inqFlowSet_(id, step, extra){ var q=(DB.inquiries||[]).find(function(x
   var patch={ flow:fl }; if(step==='done'){ fl.doneAt=now; patch.status='done'; } else if(q.status==='new') patch.status='progress';
   if(!q.assignee){ var pf=_inqPref_(q); patch.assignee=pf.staff||who; }
   _inqPatch_(q, patch); try{ renderInquiryList(); }catch(e){} try{ _todoRefresh_(); }catch(e){} }
+// ═══ OMAKASE-1（12/12 本多さん「メール受領からの流れを、一旦ほぼ自動でできる感じに。正式運用」）═══
+//   届いて種類が付いた連絡のうち、まだ手を付けていないものを Hub が先に「準備」しておく（下書き・行き先の当たり）。
+//   人は「確認待ち」に並んだ準備を見て ✅ を押すだけ。送る・書き換えるのは必ず人の ✅ のあと（勝手には送らない・変えない）
+//     納期確認 → 案件の納期から返信の下書き／校正 → 校正BOX のカードを「修正」へ／校了 → カードを校了へ／
+//     配送 → 配送カレンダーの予定（届け／受取・届け先・日付）／見積受領 → 入れる伝票の当たり
+//   受注・見積・仕様変更は FileMaker の画面で作るので、ボタン 1 つで AI が入れた入力画面が開く（今まで通り）
+var OMAKASE = { DAYS: 7, EVERY: 5 * 60000 };
+function _omakaseDate_(d){ return String(d||'').replace(/^(\d{4})-(\d{2})-(\d{2}).*$/, function(_, y, m, dd){ return Number(m)+'月'+Number(dd)+'日'; }); }
+function _omakasePlan_(q){
+  var bin=_inqBin_(q), no='', card=null;
+  try{
+    if(bin==='納期確認'){ if(!(q.from_email||q.email)) return null; no=_inqSlipNo_(q); var p=_inqProject_(q, no), due=p&&p.dueDate?String(p.dueDate).slice(0,10):'', name=String(q.from_name||q.custName||'').replace(/["<>]/g,'').trim(); if(/@/.test(name)) name='';
+      var txt=(name?name+' 様\n\n':'')+'いつもお世話になっております。\nお問い合わせの件'+(no?'（'+no+'）':'')+'、納期は '+(due?_omakaseDate_(due):'○月○日')+' の予定です。\n引き続きよろしくお願いいたします。';
+      return { kind:'reply', text:txt, say:'返信の下書き：納期 '+(due?_omakaseDate_(due):'（案件の納期が見つかりません。○月○日 を直してください）'), warn:!due }; }
+    if(bin==='校正'||bin==='校了'){ card=_inqProofFor_(q); if(!card) return { kind:'none', say:'つながる校正BOX のカードが見つかりません', warn:true };
+      return { kind:'proof', mode:bin==='校了'?'done':'back', card:card.id||'', say:'校正BOX「'+String(card.title||card.prodName||card.fmNo||'').slice(0,30)+'」を '+(bin==='校了'?'校了':'修正')+' にする' }; }
+    if(bin==='配送'){ var t=String(q.subject||'')+' '+String(q.body||'').slice(0,1500), a=q.ai_triage||{}, cls=/取りに|引き?取|集荷|受け取|回収/.test(t)?'受取':'届け', co=String(q.from_company||q.custName||q.from_name||''), addr=a.place||'', dt=_inqDue_(q);
+      if(!addr){ var m=/((?:北海道|東京都|(?:京都|大阪)府|[一-龥]{2,3}県)[^\s\n]{2,40})/.exec(String(q.body||'')); if(m) addr=m[1]; }
+      return { kind:'haiso', h:{ class:cls, name:co, addr:addr, date:dt, memo:'問い合わせ: '+String(q.subject||'').replace(/^(re|fw|fwd)[:：]\s*/i,'').slice(0,60) }, say:'配送に '+cls+'：'+(co||'相手不明')+(addr?'／'+addr:'')+(dt?'／'+_omakaseDate_(dt):'／日付なし'), warn:!dt }; }
+    if(bin==='見積受領'){ no=_inqSlipNo_(q); if(!no) return null; return { kind:'attach', no:no, say:'届いた見積書を伝票 '+no+' に入れる' }; }
+  }catch(e){ return null; }
+  return null;
+}
+function _omakaseRun_(force){
+  var now=Date.now(); if(!force && window._omakaseAt_ && now-window._omakaseAt_<OMAKASE.EVERY) return 0; window._omakaseAt_=now;
+  var since=now-OMAKASE.DAYS*86400000, n=0, at=new Date().toISOString();
+  _todoItems_().forEach(function(q){
+    if(_todoStep_(q)!=='') return; var fl=q.flow||{}; if(fl.omakase) return;   // 1 通 1 回だけ（「違う」と言われたものはもう準備しない）
+    var t=new Date(q.received_at||q.createdAt||0).getTime(); if(!(t>=since)) return;
+    var pl=_omakasePlan_(q); if(!pl) return;
+    var f2=Object.assign({}, fl, { omakase:pl, omakaseAt:at });
+    if(pl.kind!=='none'){ f2.step='made'; f2.hist=(fl.hist||[]).concat([{ step:'made', at:at, by:'おまかせ', auto:true }]).slice(-20); }
+    _inqPatch_(q, { flow:f2 }); n++;
+  });
+  return n;
+}
+function _omakaseOk_(id){
+  var q=(DB.inquiries||[]).find(function(x){ return x&&x.id===id; }); if(!q) return; var pl=(q.flow||{}).omakase; if(!pl) return _inqFlowApprove_(id);
+  if(pl.kind==='reply'){ _inqNote_(q, '🤖 おまかせの返信の下書きを開きました', 'reply'); _inqFlowSet_(id, 'sent', { method:'mail', sentAt:new Date().toISOString(), approvedBy:(currentAuth&&currentAuth.userName)||'' }); if(typeof showEmailReplyModal==='function') showEmailReplyModal(id, pl.text); return; }
+  if(pl.kind==='proof'){ _inqProofSet_(id, pl.mode); _inqFlowSet_(id, 'approved', { approvedBy:(currentAuth&&currentAuth.userName)||'' }); return; }
+  if(pl.kind==='haiso'){ _haisoAdd_(pl.h); _inqNote_(q, '🚚 おまかせ：配送カレンダーに'+pl.h.class+'の予定を足す画面を開きました', 'haiso'); _inqFlowSet_(id, 'approved', { approvedBy:(currentAuth&&currentAuth.userName)||'' }); return; }
+  if(pl.kind==='attach'){ _inqAttachToExisting_(id, pl.no); return; }
+}
+function _omakaseNo_(id){
+  var q=(DB.inquiries||[]).find(function(x){ return x&&x.id===id; }); if(!q) return;
+  var fl=Object.assign({}, q.flow||{}); if(fl.omakase) fl.omakase=Object.assign({}, fl.omakase, { rejected:true });
+  _inqFlowSet_(id, '', { omakase:fl.omakase, omakaseNo:new Date().toISOString() });
+  if(typeof _toastMsg==='function') _toastMsg('↩ おまかせの準備をやめました。いつものボタンで進めてください');
+}
 function _inqFlowBack_(id){ var q=(DB.inquiries||[]).find(function(x){ return x&&x.id===id; }); if(!q||!q.flow) return; var i=INQ_FLOW_STEPS.findIndex(function(x){ return x.k===(q.flow.step||''); }); if(i<=0) return; _inqFlowSet_(id, INQ_FLOW_STEPS[i-1].k); }
 function _inqFlowApprove_(id){ var q=(DB.inquiries||[]).find(function(x){ return x&&x.id===id; }); if(!q) return; var F=INQ_FLOW[_inqBin_(q)]||{ name:'' };
   if(!confirm(F.name+'と仕様を確かめました。これでよいので承認しますか？（承認するまでは下書きです）')) return;
