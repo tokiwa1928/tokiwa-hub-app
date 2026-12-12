@@ -166,6 +166,7 @@
     var p = 中身を読む(jwt);
     期限 = p.exp; メール = p.email;
     try { localStorage.setItem(置き場, jwt); } catch (e) {}
+    try { localStorage.setItem('fm_last_email', JSON.stringify({ e: String(p.email || ''), at: Date.now() })); } catch (e) {}   // RELOGIN-1: 続けて使っている人の取り直しに使う
     置き場所.forEach(function (el) { el.style.display = 'none'; });
     ログイン案内を消す();
     知らせる();
@@ -194,6 +195,19 @@
     if (中身を読む(jwt).exp - Date.now() > 5 * 60 * 1000) 名乗る(jwt);
     else if (!トークン) { try { localStorage.removeItem(置き場); } catch (e) {} }
   }
+  // RELOGIN-1: 切れる 10 分前に、画面を見ているあいだに静かに取り直す（使っている途中で切れて「ログインする」が出ないように）。
+  //   Hub の中（iframe）では一番外の画面がやる。試すのは 15 分に 1 回まで（何度も出すと Google が自動ログインを休む）
+  var 最後の取り直し = 0;
+  function 静かに取り直す() {
+    if (埋め込みか()) return; if (Date.now() - 最後の取り直し < 15 * 60 * 1000) return;
+    try { if (document.visibilityState && document.visibilityState !== 'visible') return; } catch (e) {}
+    var 前 = ''; try { var lm = JSON.parse(localStorage.getItem('fm_last_email') || 'null'); if (lm && Date.now() - lm.at < 12 * 3600 * 1000) 前 = lm.e; } catch (e) {}
+    if (!トークン && !前) return;   // まだ誰も使っていない画面では勝手に出さない
+    覚えているものを使う(); if (トークン && 期限 - Date.now() > 10 * 60 * 1000) return;   // ほかのタブがもう取り直した
+    最後の取り直し = Date.now();
+    用意する().then(function () { try { google.accounts.id.prompt(); } catch (e) {} });
+  }
+  try { setInterval(静かに取り直す, 60 * 1000); document.addEventListener('visibilitychange', function () { setTimeout(静かに取り直す, 500); }); } catch (e) {}
   // SIGNIN-2: ほかのタブ・親の画面・ログインの窓がトークンを入れたら、すぐ使う
   try { global.addEventListener('storage', function (e) { if (e && e.key === 置き場 && e.newValue && e.newValue !== トークン && 中身を読む(e.newValue).exp - Date.now() > 5 * 60 * 1000) { 名乗る(e.newValue); ログイン案内を消す(); } }); } catch (e) {}
   function 埋め込みか() { try { return global.parent && global.parent !== global; } catch (e) { return true; } }
@@ -249,11 +263,15 @@
   function 用意する() {
     if (用意) return 用意;
     用意 = GISを読む().then(function () {
-      google.accounts.id.initialize({
-        client_id: クライアントID,
-        auto_select: true,
-        callback: function (res) { if (res && res.credential) 名乗る(res.credential); }
-      });
+      // RELOGIN-1（12/12 本多さん「Hub を使うとき、Google のログインを毎回しないといけない」）:
+      //   トークンは 1 時間で切れる。ブラウザに Google アカウントが複数あると、自動で選べずに毎回アカウント選択が出る。
+      //   直前まで使っていた人（12 時間以内）のアカウントを login_hint で伝えて、その人のまま静かに取り直す。
+      //   FedCM（Chrome の新しいログインのしくみ）も使う
+      var 前の人 = ''; try { var lm = JSON.parse(localStorage.getItem('fm_last_email') || 'null'); if (lm && lm.e && Date.now() - lm.at < 12 * 3600 * 1000) 前の人 = lm.e; } catch (e) {}
+      var 設定 = { client_id: クライアントID, auto_select: true, use_fedcm_for_prompt: true, cancel_on_tap_outside: false,
+        callback: function (res) { if (res && res.credential) 名乗る(res.credential); } };
+      if (前の人) 設定.login_hint = 前の人;
+      google.accounts.id.initialize(設定);
       置き場所.forEach(描く);
       try { google.accounts.id.prompt(); } catch (e) {}
     });
