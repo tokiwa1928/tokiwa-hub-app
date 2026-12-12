@@ -1,0 +1,212 @@
+<!doctype html>
+<html lang="ja">
+<head><meta name="robots" content="noindex,nofollow,noarchive"><script src="hub-auth.js"></script>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>日程の実績と目安 | Tokiwa Hub Tools</title>
+<!--
+  NITTEI-1（2026-12-12 本多さん「校了日いつ？入稿日いつ？は過去の実績から洗い出す。この案件はこの日程、ただし発送先がここだから中一日必要、
+    繁忙期だとこのくらい、とすべてデータで割り出す」）
+  ・データ: FileMaker の受注の索引（受注入力が端末に持っている写し: 起票日・納期・納品日・品種・製品名・数量・得意先）
+            ＋ Hub 本体の 校正BOX（入稿＝カードを作った日、校了＝状態を「校了」にした日）と 配送（届け先の住所）
+  ・日数はすべて「営業日」（土日と Hub の休日を除く）
+  ・目安 = 似た案件の実績（校了→納品・入稿→校了）の 4 件に 3 件が収まる日数（75%）
+           ＋ 届け先の上乗せ（その地域の実績 − 全体）＋ 繁忙期の上乗せ（その月の実績 − 全体）。どれも 3 件以上の実績があるときだけ
+  ・書き込みはしない（読むだけ）。数字の根拠になった過去の案件を必ず並べる
+-->
+<style>
+  :root{ --ink:#1a1a1a; --line:#e0ddd6; --bg:#f4f3f0; --mut:#64748b; --acc:#0f766e; }
+  *{ box-sizing:border-box; }
+  body{ margin:0; font-family:'Yu Gothic','Hiragino Kaku Gothic ProN','Meiryo',sans-serif; background:var(--bg); color:var(--ink); font-size:13px; }
+  header{ background:#1a1a1a; color:#fff; padding:10px 18px; display:flex; align-items:center; gap:12px; flex-wrap:wrap; }
+  header .logo{ font-weight:800; font-size:14px; } header .logo b{ color:#a3e635; }
+  header .tname{ font-size:16px; font-weight:800; }
+  header .st{ margin-left:auto; font-size:11px; color:#cbd5e1; }
+  main{ max-width:1100px; margin:14px auto; padding:0 14px; }
+  .sec{ background:#fff; border:1px solid var(--line); border-radius:8px; padding:.8rem 1rem; margin-bottom:.7rem; }
+  .sec h2{ font-size:14px; margin:0 0 .5rem; }
+  .row{ display:flex; gap:8px 14px; flex-wrap:wrap; align-items:end; }
+  label{ display:flex; flex-direction:column; gap:2px; font-size:11.5px; color:var(--mut); font-weight:700; }
+  input,select{ font:inherit; font-size:13px; padding:4px 6px; border:1px solid #cbd5e1; border-radius:5px; color:var(--ink); }
+  button{ font:inherit; font-weight:700; padding:5px 14px; border:1px solid var(--acc); background:var(--acc); color:#fff; border-radius:6px; cursor:pointer; }
+  button.sub{ background:#fff; color:var(--acc); }
+  table{ width:100%; border-collapse:collapse; }
+  th{ text-align:left; background:#f1f5f9; color:#475569; padding:4px 6px; font-size:11.5px; white-space:nowrap; position:sticky; top:0; }
+  td{ padding:3px 6px; border-top:1px solid #eef2f7; white-space:nowrap; }
+  td.n, th.n{ text-align:right; font-variant-numeric:tabular-nums; }
+  .big{ font-size:20px; font-weight:800; }
+  .ans{ display:grid; grid-template-columns:repeat(auto-fit,minmax(200px,1fr)); gap:8px; margin:.4rem 0; }
+  .card{ border:2px solid var(--acc); border-radius:8px; padding:8px 10px; background:#f0fdfa; }
+  .card .lb{ font-size:11.5px; color:#115e59; font-weight:700; }
+  .why{ font-size:12px; color:#334155; line-height:1.7; }
+  .warn{ color:#b45309; }
+  .scroll{ max-height:420px; overflow:auto; border:1px solid #eef2f7; }
+  .tag{ display:inline-block; padding:0 6px; border-radius:3px; font-size:11px; background:#e2e8f0; }
+  @media (max-width:640px){ .row{ flex-direction:column; align-items:stretch; } }
+</style>
+</head>
+<body>
+<header><span class="logo">Tokiwa <b>Hub</b></span><span class="tname">📅 日程の実績と目安</span><span class="st" id="st">読み込み中…</span></header>
+<main>
+  <div class="sec">
+    <h2>この案件の日程の目安（校了日・入稿日）</h2>
+    <div class="row">
+      <label>伝票番号（入れると下を埋めます）<input id="q-no" placeholder="a109873" style="width:110px"></label>
+      <label>品目（製品名の一部）<input id="q-item" placeholder="長3封筒・会社案内…" style="width:200px"></label>
+      <label>数量<input id="q-qty" type="number" style="width:100px"></label>
+      <label>得意先（任意）<input id="q-cust" style="width:160px"></label>
+      <label>届け先の住所（任意）<input id="q-addr" placeholder="千葉県市川市…" style="width:200px"></label>
+      <label>納期<input id="q-due" type="date"></label>
+      <button id="go">割り出す</button>
+    </div>
+    <div id="out" style="margin-top:.6rem"></div>
+  </div>
+  <div class="sec">
+    <h2>品目ごとの実績（営業日・中央値／75%）</h2>
+    <div class="row" style="margin-bottom:6px"><label>期間<select id="f-yrs"><option value="1">1年</option><option value="2" selected>2年</option><option value="3">3年</option></select></label><span id="sum" class="why"></span></div>
+    <div class="scroll" id="tbl"></div>
+  </div>
+</main>
+<script>
+(function () {
+  'use strict';
+  var $ = function (id) { return document.getElementById(id); };
+  var esc = function (s) { return String(s == null ? '' : s).replace(/[&<>"]/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]; }); };
+  var 正 = function (s) { s = String(s || ''); try { s = s.normalize('NFKC'); } catch (e) {} return s.toLowerCase(); };
+  var 品の鍵 = function (s) { return 正(s).replace(/\d+/g, '#').replace(/[\s　・_\-－()（）「」【】\[\]]/g, ''); };
+
+  // ---------------------------------------------------------------- データ
+  function IDB(name, store, key) {
+    return new Promise(function (res) { try { var r = indexedDB.open(name, 1);
+      r.onupgradeneeded = function (e) { try { var d = e.target.result; if (!d.objectStoreNames.contains(store)) d.createObjectStore(store); } catch (x) {} };
+      r.onsuccess = function () { try { var d = r.result, q = d.transaction(store, 'readonly').objectStore(store).get(key); q.onsuccess = function () { d.close(); res(q.result || null); }; q.onerror = function () { d.close(); res(null); }; } catch (e) { res(null); } };
+      r.onerror = function () { res(null); }; } catch (e) { res(null); } });
+  }
+  function 日(s) {   // MM/DD/YYYY・YYYY-MM-DD・ISO → Date（0 時）
+    s = String(s || '').trim(); if (!s) return null; var m = /^(\d\d)\/(\d\d)\/(\d{4})$/.exec(s); if (m) return new Date(+m[3], +m[1] - 1, +m[2]);
+    m = /^(\d{4})[-\/](\d\d?)[-\/](\d\d?)/.exec(s); if (m) { if (/T/.test(s)) { var d = new Date(s); return isNaN(d) ? null : new Date(d.getFullYear(), d.getMonth(), d.getDate()); } return new Date(+m[1], +m[2] - 1, +m[3]); }
+    return null;
+  }
+  var 休日 = {};
+  function 営業日か(d) { var w = d.getDay(); if (w === 0 || w === 6) return false; return !休日[ymd(d)]; }
+  function ymd(d) { return d.getFullYear() + '-' + ('0' + (d.getMonth() + 1)).slice(-2) + '-' + ('0' + d.getDate()).slice(-2); }
+  function 営業日数(a, b) { if (!a || !b) return null; var s = 1; if (b < a) { var t = a; a = b; b = t; s = -1; } var n = 0, d = new Date(a.getTime()); while (d < b) { d.setDate(d.getDate() + 1); if (営業日か(d)) n++; if (n > 400) break; } return n * s; }
+  function 営業日戻る(d, n) { var x = new Date(d.getTime()), k = 0; while (k < n) { x.setDate(x.getDate() - 1); if (営業日か(x)) k++; } return x; }
+  function 中央(a) { if (!a.length) return null; var s = a.slice().sort(function (x, y) { return x - y; }); return s[Math.floor((s.length - 1) / 2)]; }
+  function 分位(a, p) { if (!a.length) return null; var s = a.slice().sort(function (x, y) { return x - y; }); return s[Math.min(s.length - 1, Math.ceil(p * s.length) - 1)]; }
+  function 地域(addr) { var s = 正(addr).replace(/\s/g, ''); var m = /^(.{2,3}?[都道府県])?(.+?[市区町村郡])/.exec(s); return m ? ((m[1] || '') + m[2]) : ''; }
+
+  var 案件 = [];   // { no, 起票, 納期, 納品, 入稿, 校了, 品, 品種, 数, 得意先, ユーザー, 地域 }
+  var 得意先名 = {};
+  function 組む(idx, db) {
+    (db && db.holidays || []).forEach(function (h) { var d = typeof h === 'string' ? h : (h && h.date); if (d) 休日[String(d).slice(0, 10)] = 1; });
+    try { var m = JSON.parse(localStorage.getItem('fm_master_得意先マスタ') || 'null'); (m && m.行 || []).forEach(function (r) { 得意先名[String(r['得意先コード'])] = String(r['得意先名'] || ''); }); } catch (e) {}
+    var 完了 = {}; ((db && db.proofStatuses && db.proofStatuses.length) ? db.proofStatuses : [{ key: 's_done', done: true }]).forEach(function (s) { if (s.done) 完了[s.key] = 1; }); 完了.approved = 1;
+    var 校正 = {};   // 伝票番号 → { 入稿, 校了 }
+    (db && db.proofings || []).forEach(function (p) { if (!p) return; var nos = [p.fmNo].concat(p.fmNos || []).filter(Boolean).map(String); if (!nos.length) return;
+      var 入 = 日(p.createdAt) || 日(((p.versions || [])[0] || {}).uploadedAt), 了 = null;
+      (p.statusLog || []).forEach(function (l) { if (!了 && l && 完了[l.to]) 了 = 日(l.at); });
+      if (!了 && 完了[p.status]) 了 = 日(p.statusAt || p.lastMoveAt);
+      nos.forEach(function (no) { 校正[no] = { 入稿: 入, 校了: 了 }; }); });
+    var 届け = {};   // 伝票番号 → 地域
+    var pj = {}; (db && db.projects || []).forEach(function (p) { if (p && p.id && p.fmNo) pj[p.id] = String(p.fmNo); });
+    var pf = {}; (db && db.proofings || []).forEach(function (p) { if (p && p.id && p.fmNo) pf[p.id] = String(p.fmNo); });
+    (db && db.deliveryItems || []).forEach(function (d) { if (!d || !d.address) return; var no = (d.projectId && pj[d.projectId]) || (d.proofingId && pf[d.proofingId]) || d.fmNo || ''; var a = 地域(d.address); if (no && a) 届け[no] = a; });
+    if (!idx || !idx.列) return;
+    var P = {}; idx.列.forEach(function (c, i) { P[c] = i; });
+    idx.行.forEach(function (r) { var kb = String(r[P['案件区分']] || ''); if (kb && kb !== '受注') return;
+      var no = String(r[P['伝票番号']] || ''), 納品 = 日(r[P['納品日']]); if (!no || !納品) return;
+      var k = 校正[no] || {};
+      案件.push({ no: no, 起票: 日(r[P['起票日']]), 納期: 日(r[P['納期']]), 納品: 納品, 入稿: k.入稿 || null, 校了: k.校了 || null,
+        品: String(r[P['製品名']] || ''), 品種: String(r[P['品種']] || ''), 数: Number(r[P['ロット契約単位']]) || Number(r[P['合計数1']]) || 0,
+        得意先: String(r[P['得意先コード']] || ''), ユーザー: String(r[P['ユーザー名']] || ''), 地域: 届け[no] || '' }); });
+    案件.forEach(function (a) { a.了納 = (a.校了 && a.納品 >= a.校了) ? 営業日数(a.校了, a.納品) : null; a.入了 = (a.入稿 && a.校了 && a.校了 >= a.入稿) ? 営業日数(a.入稿, a.校了) : null; a.起納 = (a.起票 && a.納品 >= a.起票) ? 営業日数(a.起票, a.納品) : null; a.遅れ = (a.納期 && a.納品) ? 営業日数(a.納期, a.納品) : null; a.鍵 = 品の鍵(a.品); });
+    // 実績として使うのは 60 営業日を超えないもの（止まっていた案件・入れ忘れを除く）
+    案件.forEach(function (a) { ['了納', '入了', '起納'].forEach(function (k) { if (a[k] != null && (a[k] < 0 || a[k] > 60)) a[k] = null; }); });
+  }
+
+  // ---------------------------------------------------------------- 似た案件
+  function 似た(item, qty, cust) {
+    var k0 = 品の鍵(item), g = {}; for (var i = 0; i + 2 <= k0.length; i++) g[k0.slice(i, i + 2)] = 1; var gn = Object.keys(g).length || 1;
+    return 案件.map(function (a) { var s = 0;
+      if (k0 && a.鍵 === k0) s = 3; else if (k0) { var c = 0; Object.keys(g).forEach(function (x) { if (a.鍵.indexOf(x) >= 0) c++; }); if (c / gn >= 0.5) s = 2; }
+      if (!s) return null;
+      if (qty && a.数) { var r = a.数 / qty; if (r >= 0.5 && r <= 2) s += 0.5; }
+      if (cust && (a.得意先 === cust || 正(得意先名[a.得意先] || '').indexOf(正(cust)) >= 0 || 正(a.ユーザー).indexOf(正(cust)) >= 0)) s += 0.5;
+      return { a: a, s: s }; }).filter(Boolean).sort(function (x, y) { return (y.s - x.s) || (y.a.納品 - x.a.納品); });
+  }
+  function 値(list, k) { return list.map(function (x) { return (x.a || x)[k]; }).filter(function (v) { return v != null; }); }
+  function 上乗せ(全体, 部分, k) { var a = 値(全体, k), b = 値(部分, k); if (b.length < 3 || a.length < 3) return { d: 0, n: b.length }; return { d: Math.max(0, 中央(b) - 中央(a)), n: b.length }; }
+
+  function 割り出す() {
+    var item = $('q-item').value.trim(), qty = Number($('q-qty').value) || 0, cust = $('q-cust').value.trim(), addr = $('q-addr').value.trim(), due = 日($('q-due').value);
+    var o = $('out'); if (!item) { o.innerHTML = '<span class="warn">品目を入れてください</span>'; return; }
+    var hit = 似た(item, qty, cust).filter(function (x) { return x.s >= 2; }), top = hit.slice(0, 40);
+    var 了納 = 値(top, '了納'), 入了 = 値(top, '入了'), 起納 = 値(top, '起納');
+    // 了納の実績が少ないときは、起票→納品で代わりに見る（校正BOX を通っていない案件が多いため）
+    var 了納75 = 了納.length >= 3 ? 分位(了納, 0.75) : null, 入了75 = 入了.length >= 3 ? 分位(入了, 0.75) : null;
+    var 地 = 地域(addr), 地上 = 地 ? 上乗せ(top.length >= 10 ? top : 案件.map(function (a) { return { a: a }; }), 案件.filter(function (a) { return a.地域 === 地; }).map(function (a) { return { a: a }; }), '了納') : { d: 0, n: 0 };
+    var 月 = due ? due.getMonth() : null, 月上 = 月 != null ? 上乗せ(top, top.filter(function (x) { return x.a.納品.getMonth() === 月; }), '了納') : { d: 0, n: 0 };
+    if (月 != null && 月上.n < 3) 月上 = 上乗せ(案件.map(function (a) { return { a: a }; }), 案件.filter(function (a) { return a.納品.getMonth() === 月; }).map(function (a) { return { a: a }; }), '起納');
+    var h = '';
+    if (!top.length) { o.innerHTML = '<span class="warn">似た品目の実績が見つかりません。品目の言葉を短くしてみてください（例: 「長3」「会社案内」）</span>'; return; }
+    var 了まで = 了納75 != null ? 了納75 + 地上.d + 月上.d : null;
+    var 校了日 = (due && 了まで != null) ? 営業日戻る(due, 了まで) : null, 入稿日 = (校了日 && 入了75 != null) ? 営業日戻る(校了日, 入了75) : null;
+    var f = function (d) { return d ? (d.getMonth() + 1) + '/' + d.getDate() + '（' + '日月火水木金土'[d.getDay()] + '）' : '—'; };
+    h += '<div class="ans">'
+      + '<div class="card"><div class="lb">校了日の目安</div><div class="big">' + (校了日 ? f(校了日) : (了まで != null ? '納期の ' + 了まで + ' 営業日前' : '実績不足')) + '</div></div>'
+      + '<div class="card"><div class="lb">入稿日の目安</div><div class="big">' + (入稿日 ? f(入稿日) : (入了75 != null ? '校了の ' + 入了75 + ' 営業日前' : '実績不足')) + '</div></div>'
+      + '<div class="card" style="border-color:#94a3b8;background:#f8fafc"><div class="lb">受注から納品まで（似た案件）</div><div class="big">' + (起納.length ? 中央(起納) + '〜' + 分位(起納, 0.75) + ' 営業日' : '—') + '</div></div></div>';
+    h += '<div class="why">根拠: 似た案件 ' + top.length + ' 件（新しい順・品目が近い順）。'
+      + '校了→納品 ' + (了納.length ? '中央 ' + 中央(了納) + '／75% ' + 了納75 + ' 営業日（' + 了納.length + ' 件）' : '<span class="warn">校正BOX の校了の記録がある案件がまだ ' + 了納.length + ' 件</span>') + '。'
+      + '入稿→校了 ' + (入了.length ? '中央 ' + 中央(入了) + '／75% ' + (入了75 != null ? 入了75 : '—') + ' 営業日（' + 入了.length + ' 件）' : '<span class="warn">記録なし</span>') + '。'
+      + (地 ? '<br>届け先「' + esc(地) + '」: ' + (地上.n >= 3 ? (地上.d ? '+' + 地上.d + ' 営業日（' + 地上.n + ' 件の実績から）' : '上乗せなし（' + 地上.n + ' 件）') : '<span class="warn">この地域の実績が ' + 地上.n + ' 件なので上乗せしていません</span>') : '')
+      + (月 != null ? '<br>' + (月 + 1) + '月の納品: ' + (月上.n >= 3 ? (月上.d ? '+' + 月上.d + ' 営業日（繁忙。' + 月上.n + ' 件の実績から）' : '上乗せなし（' + 月上.n + ' 件）') : '<span class="warn">この月の実績が少ないので上乗せしていません</span>') : '')
+      + '<br>日数は営業日（土日・Hub の休日を除く）。目安は「4 件に 3 件が収まる」日数です。</div>';
+    h += '<div class="scroll" style="max-height:260px;margin-top:6px"><table><thead><tr><th>伝票</th><th>製品名</th><th class="n">数量</th><th>得意先／ユーザー</th><th>入稿</th><th>校了</th><th>納期</th><th>納品</th><th class="n">入稿→校了</th><th class="n">校了→納品</th><th class="n">受注→納品</th><th class="n">納期との差</th><th>届け先</th></tr></thead><tbody>'
+      + top.map(function (x) { var a = x.a, s = function (d) { return d ? ymd(d).slice(2).replace(/-/g, '/') : ''; };
+        return '<tr><td>' + esc(a.no) + '</td><td>' + esc(a.品) + '</td><td class="n">' + (a.数 ? a.数.toLocaleString() : '') + '</td><td>' + esc((得意先名[a.得意先] || a.得意先) + (a.ユーザー ? '／' + a.ユーザー : '')) + '</td><td>' + s(a.入稿) + '</td><td>' + s(a.校了) + '</td><td>' + s(a.納期) + '</td><td>' + s(a.納品) + '</td><td class="n">' + (a.入了 == null ? '' : a.入了) + '</td><td class="n">' + (a.了納 == null ? '' : a.了納) + '</td><td class="n">' + (a.起納 == null ? '' : a.起納) + '</td><td class="n' + (a.遅れ > 0 ? ' warn' : '') + '">' + (a.遅れ == null ? '' : (a.遅れ > 0 ? '+' : '') + a.遅れ) + '</td><td>' + esc(a.地域) + '</td></tr>'; }).join('')
+      + '</tbody></table></div>';
+    o.innerHTML = h;
+  }
+
+  function 一覧() {
+    var yrs = Number($('f-yrs').value) || 2, since = new Date(); since.setFullYear(since.getFullYear() - yrs);
+    var g = {}; 案件.forEach(function (a) { if (a.納品 < since) return; var k = a.品種 || '（品種なし）'; (g[k] = g[k] || []).push(a); });
+    var rows = Object.keys(g).map(function (k) { return { k: k, L: g[k] }; }).sort(function (x, y) { return y.L.length - x.L.length; });
+    var 全 = 案件.filter(function (a) { return a.納品 >= since; });
+    $('sum').textContent = '納品済みの受注 ' + 全.length + ' 件（うち 校正BOX の校了の記録あり ' + 全.filter(function (a) { return a.了納 != null; }).length + ' 件・届け先の住所あり ' + 全.filter(function (a) { return a.地域; }).length + ' 件）';
+    var c = function (L, k) { var v = 値(L, k); return v.length ? 中央(v) + '／' + 分位(v, 0.75) + ' <span style="color:#94a3b8">(' + v.length + ')</span>' : '<span style="color:#cbd5e1">—</span>'; };
+    var 月 = function (L) { var by = []; for (var m = 0; m < 12; m++) by.push([]); L.forEach(function (a) { if (a.起納 != null) by[a.納品.getMonth()].push(a.起納); }); var all = 値(L, '起納'), base = 中央(all);
+      return by.map(function (v, m) { if (v.length < 3 || base == null) return ''; var d = 中央(v) - base; return d >= 2 ? '<span class="tag" style="background:#fee2e2;color:#b91c1c">' + (m + 1) + '月 +' + d + '</span>' : ''; }).join(' '); };
+    $('tbl').innerHTML = '<table><thead><tr><th>品種</th><th class="n">件数</th><th class="n">受注→納品</th><th class="n">入稿→校了</th><th class="n">校了→納品</th><th class="n">納期に遅れた</th><th>混む月（受注→納品が中央より 2 営業日以上長い）</th></tr></thead><tbody>'
+      + rows.map(function (r) { var late = r.L.filter(function (a) { return a.遅れ > 0; }).length, withDue = r.L.filter(function (a) { return a.遅れ != null; }).length;
+        return '<tr><td><b>' + esc(r.k) + '</b></td><td class="n">' + r.L.length + '</td><td class="n">' + c(r.L, '起納') + '</td><td class="n">' + c(r.L, '入了') + '</td><td class="n">' + c(r.L, '了納') + '</td><td class="n">' + (withDue ? late + '／' + withDue : '') + '</td><td>' + 月(r.L) + '</td></tr>'; }).join('')
+      + '</tbody></table><div class="why" style="padding:4px 6px">数字は 中央／75%（件数）。営業日。</div>';
+  }
+
+  function 伝票から() {
+    var no = $('q-no').value.trim(); if (!no) return; var a = null;
+    Promise.resolve(window._nitteiIdx).then(function (idx) { if (!idx || !idx.列) return; var P = {}; idx.列.forEach(function (c, i) { P[c] = i; });
+      var r = idx.行.filter(function (x) { return String(x[P['伝票番号']]) === no; })[0]; if (!r) { $('out').innerHTML = '<span class="warn">' + esc(no) + ' は索引にありません（受注入力で一度「全体表示」すると新しくなります）</span>'; return; }
+      $('q-item').value = String(r[P['製品名']] || ''); $('q-qty').value = Number(r[P['ロット契約単位']]) || Number(r[P['合計数1']]) || '';
+      $('q-cust').value = 得意先名[String(r[P['得意先コード']])] || String(r[P['得意先コード']] || ''); var d = 日(r[P['納期']]); if (d) $('q-due').value = ymd(d);
+      割り出す(); });
+  }
+
+  $('go').onclick = 割り出す; $('q-no').addEventListener('change', 伝票から); $('q-no').addEventListener('keydown', function (e) { if (e.key === 'Enter') 伝票から(); });
+  ['q-item', 'q-qty', 'q-cust', 'q-addr', 'q-due'].forEach(function (id) { $(id).addEventListener('keydown', function (e) { if (e.key === 'Enter') 割り出す(); }); });
+  $('f-yrs').onchange = 一覧;
+  var pIdx = IDB('tokiwa_fm_index', 'idx', 'juchu'); window._nitteiIdx = pIdx;
+  var pDb = IDB('tokiwa_hub_local', 'kv', 'db').then(function (v) { var db = null; if (v && v.json) { try { db = JSON.parse(v.json); } catch (e) {} } if (!db) { try { db = JSON.parse(localStorage.getItem('murayama_v15') || 'null'); } catch (e) {} } return db; });
+  Promise.all([pIdx, pDb]).then(function (a) {
+    var idx = a[0], db = a[1];
+    if (!idx || !idx.行) { $('st').textContent = '受注の索引がこの端末にありません。先に Hub の受注入力を一度開いてください'; return; }
+    組む(idx, db); 一覧();
+    $('st').textContent = '受注 ' + idx.行.length.toLocaleString() + ' 件の索引' + (idx.取った ? '（' + String(idx.取った).slice(0, 10) + ' 取得）' : '') + '・校正BOX ' + ((db && db.proofings) || []).length + ' 枚';
+    try { var no = new URLSearchParams(location.search).get('no'); if (no) { $('q-no').value = no; 伝票から(); } } catch (e) {}
+  });
+})();
+</script>
+</body>
+</html>
