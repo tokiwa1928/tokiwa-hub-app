@@ -102,6 +102,7 @@
     <button class="btn p" onclick="renderDocs();window.print()">🖨 3帳票を印刷</button>
     <button class="btn" id="btn-move" onclick="moveMonthUI()" title="表示中の月のデータを別の月へ移動（誤入力月の修正用）">⇄ 月移動</button>
     <span id="saved-info" style="font-size:11px;color:var(--muted);align-self:center"></span>
+    <span id="cloud-info" style="font-size:11px;align-self:center"></span>
   </div>
   <div id="lock-banner" onclick="setEdit(true)" title="押すと編集できるようになります" style="display:none;cursor:pointer;margin:6px 0;padding:8px 12px;border:1px solid #f59e0b;background:#fffbeb;color:#92400e;font-size:13px;font-weight:600">🔒 いまは見るだけです（入力欄は灰色で押せません）。入力・登録するときは、ここか上の「✏ 編集」を押してください。終わったら「💾 保存」で、また鍵がかかります</div>
 
@@ -305,6 +306,9 @@ var DEFAULT_PAYEES=[
 var DB=load();
 function load(){
   var d; try{ d=JSON.parse(localStorage.getItem(LSKEY)); }catch(e){}
+  return normalize(d);
+}
+function normalize(d){
   if(!d) d={};
   d.master=d.master||{};
   if(!Array.isArray(d.master.hoten)||!d.master.hoten.length) d.master.hoten=JSON.parse(JSON.stringify(DEFAULT_HOTEN));
@@ -328,9 +332,66 @@ function load(){
   if(!d.company.fax)   d.company.fax='(042) 560-3697';
   if(!d.company.regno) d.company.regno='T4012802005106';
   d.months=d.months||{};
+  d.deleted=d.deleted||{};
+  // SEISAN-CLOUD-1: 前からのデータ（マスタの時刻なし）は、いちばん新しい月の保存時刻をマスタの時刻にする
+  if(!d.masterAt && !d.cloud){ var _mx=''; Object.keys(d.months).forEach(function(k){ var t=(d.months[k]||{}).savedAt||''; if(t>_mx) _mx=t; }); d.masterAt=_mx; }
   return d;
 }
-function persist(){ try{ localStorage.setItem(LSKEY, JSON.stringify(DB)); }catch(e){ toast('保存失敗:'+e); } }
+function persist(){
+  try{ localStorage.setItem(LSKEY, JSON.stringify(DB)); }catch(e){ toast('保存失敗:'+e); }
+  if(CLOUD_READY) cloudPushSoon();
+}
+
+// ═══ SEISAN-CLOUD-1（12/14 本多さん「パソコンを移動したからどうにかなる仕組みやめて」）═══
+// データの本体は Hub（Drive「村山精算/data.json」）。このパソコンのブラウザは控えだけ。
+// 開いたとき: この端末の控えを Hub に送って合わせ（月ごとに新しい方が残る）、合わせた結果で画面を作り直す。
+// 前のパソコンで開けば、そこに残っていた過去の月も自動で Hub に上がる。
+var CLOUD_READY=false, _cloudTimer_=null, _cloudBusy_=false, _cloudAgain_=false;
+// マスタを人が直して保存したときだけ時刻を付ける（自動の候補足しでは付けない＝前のパソコンのマスタを負かさない）
+function markMaster(){ DB.masterAt=new Date().toISOString(); }
+function _cloudPayload_(){ return { months:DB.months||{}, deleted:DB.deleted||{}, master:DB.master, company:DB.company, masterAt:DB.masterAt||'' }; }
+function _cloudInfo_(t,bad){ var el=document.getElementById('cloud-info'); if(el){ el.textContent=t; el.style.color=bad?'#b91c1c':'#15803d'; } }
+async function _cloudCall_(){
+  var res=await fetch(SEISAN_GAS_URL+'?action=seisanSave',{ method:'POST', redirect:'follow', body:JSON.stringify({ action:'seisanSave', data:_cloudPayload_() }) });
+  var j=await res.json();
+  if(!j || !j.success || !j.data) throw new Error((j&&j.error)||'保存できませんでした');
+  return j;
+}
+function _cloudAdopt_(d){
+  var keepRep=DB.company&&DB.company.rep;
+  var c=JSON.parse(JSON.stringify(d)); c.cloud=1;   // Hub と合わせた後は、月の時刻からマスタの時刻を作らない
+  DB=normalize(c);
+  if(!DB.company.rep && keepRep) DB.company.rep=keepRep;
+  try{ localStorage.setItem(LSKEY, JSON.stringify(DB)); }catch(e){}
+}
+function cloudPushSoon(){ if(_cloudTimer_) clearTimeout(_cloudTimer_); _cloudTimer_=setTimeout(function(){ _cloudTimer_=null; cloudPush(); }, 600); }
+async function cloudPush(){
+  if(_cloudBusy_){ _cloudAgain_=true; return; }
+  _cloudBusy_=true; _cloudInfo_('☁ Hub に保存中…');
+  try{
+    var j=await _cloudCall_();
+    _cloudAdopt_(j.data);   // 他のパソコンの保存分も取り込む（画面は作り直さない＝入力中を消さない）
+    _cloudInfo_('☁ Hub に保存済（'+String(j.updatedAt||'').slice(5,16).replace('T',' ')+'）');
+  }catch(e){ _cloudInfo_('⚠ Hub に保存できていません（このパソコンには残っています）: '+(e.message||e), true); }
+  _cloudBusy_=false;
+  if(_cloudAgain_){ _cloudAgain_=false; cloudPushSoon(); }
+}
+// 開いたとき・「🔄 更新」のとき。合わせた結果で画面を作り直す
+async function hubCloudPull(){
+  _cloudInfo_('☁ Hub から読込中…');
+  try{
+    var j=await _cloudCall_();
+    _cloudAdopt_(j.data);
+    CLOUD_READY=true;
+    rerenderAll();
+    _cloudInfo_('☁ Hub と同じです（'+Object.keys(DB.months).length+'か月分・'+String(j.updatedAt||'').slice(5,16).replace('T',' ')+'）');
+    return true;
+  }catch(e){
+    CLOUD_READY=true;   // つながらなくても、次の保存のときにもう一度 Hub へ送る（Hub 側で月ごとに合わせるので安全）
+    _cloudInfo_('⚠ Hub につながりません。いまはこのパソコンの控えを表示中: '+(e.message||e), true);
+    return false;
+  }
+}
 
 // ═══ 売上益の自動計算(村山シート当月案件)＋GEN出力(CSV/Excel)との照合 ═══
 var SEISAN_GAS_URL='https://script.google.com/a/macros/tokiwap-group.com/s/AKfycbw9-8Nnq3jV9lCDUEf7JOvQM_yAy1ZYnOIab-TYP3TZ-BtH7RosxKSeXmr-FvkxMVhv/exec';
@@ -577,7 +638,7 @@ function registerMasters(){
   if(addP.length) DB.master.payees=DB.master.payees.concat(addP);
   if(addM.length) DB.master.memos=DB.master.memos.concat(addM);
   if(addP.length||addM.length){
-    persist(); renderPayeeDatalist(); renderMemoDatalist();
+    markMaster(); persist(); renderPayeeDatalist(); renderMemoDatalist();
     if(typeof renderPayeeList==='function') renderPayeeList();
     if(typeof renderMemoMaster==='function') renderMemoMaster();
   }
@@ -593,7 +654,7 @@ function renderMemoMaster(){
 function saveMemoMaster(){
   var raw=document.getElementById('memo-master').value||'';
   DB.master.memos=raw.split('\n').map(function(s){return s.trim();}).filter(Boolean).filter(function(v,i,a){return a.indexOf(v)===i;});
-  persist(); renderMemoDatalist(); toast('備考マスタを保存しました（'+DB.master.memos.length+'件）');
+  markMaster(); persist(); renderMemoDatalist(); toast('備考マスタを保存しました（'+DB.master.memos.length+'件）');
 }
 function renderPayeeMaster(){
   var el=document.getElementById('payee-master'); if(el) el.value=(DB.master.payees||[]).join('\n');
@@ -601,7 +662,7 @@ function renderPayeeMaster(){
 function savePayeeMaster(){
   var raw=document.getElementById('payee-master').value||'';
   DB.master.payees=raw.split('\n').map(function(s){return s.trim();}).filter(Boolean).filter(function(v,i,a){return a.indexOf(v)===i;});
-  persist(); renderPayeeDatalist(); renderPayeeList(); toast('支払先マスタを保存しました（'+DB.master.payees.length+'件）');
+  markMaster(); persist(); renderPayeeDatalist(); renderPayeeList(); toast('支払先マスタを保存しました（'+DB.master.payees.length+'件）');
 }
 function key(){ return document.getElementById('ym-year').value+'-'+('0'+document.getElementById('ym-month').value).slice(-2); }
 function prevKey(){ var y=+document.getElementById('ym-year').value,m=+document.getElementById('ym-month').value; m--; if(m<1){m=12;y--;} return y+'-'+('0'+m).slice(-2); }
@@ -615,6 +676,8 @@ function moveMonthData(fromK, toK, silent){
   if(DB.months[toK] && (DB.months[toK].shokei||[]).length){ if(!silent) toast(toK+' には既にデータがあります（上書きせず中止）'); return false; }
   DB.months[toK]=DB.months[fromK];
   delete DB.months[fromK];
+  DB.deleted=DB.deleted||{}; DB.deleted[fromK]=new Date().toISOString();   // SEISAN-CLOUD-1: 他のパソコンにも「消した」と伝える
+  if(DB.months[toK]) DB.months[toK].savedAt=new Date().toISOString();
   persist();
   return true;
 }
@@ -673,7 +736,19 @@ function moveMonthUI(){
     }
   }catch(e){}
   loadMonth();
+  hubCloudPull();   // SEISAN-CLOUD-1
 })();
+// SEISAN-CLOUD-1: Hub から取り込んだあと、マスタ・会社情報・表示中の月を作り直す
+function rerenderAll(){
+  try{
+    ['name','addr','zip','tel','fax','regno'].forEach(function(k){ var el=document.getElementById('co-'+k); if(el) el.value=DB.company[k]||''; });
+    renderHoten();
+    document.getElementById('kaikake').value=DB.master.kaikake;
+    renderJiyuHist();
+    renderPayeeDatalist(); renderPayeeMaster(); renderPayeeList(); renderMemoDatalist(); renderMemoMaster();
+  }catch(e){}
+  loadMonth();
+}
 
 // ── 固定マスタ ──
 var _hotenType_='';
@@ -721,12 +796,12 @@ function addPayee(){
   var el=document.getElementById('payee-add'); var v=(el.value||'').trim(); if(!v) return;
   DB.master.payees=DB.master.payees||[];
   if(DB.master.payees.indexOf(v)>=0){ toast('既に登録済みです'); el.value=''; return; }
-  DB.master.payees.push(v); persist(); el.value='';
+  DB.master.payees.push(v); markMaster(); persist(); el.value='';
   renderPayeeList(); renderPayeeDatalist(); renderPayeeMaster(); toast('支払先を追加しました');
 }
 function delPayee(name){
   DB.master.payees=(DB.master.payees||[]).filter(function(p){ return p!==name; });
-  persist(); renderPayeeList(); renderPayeeDatalist(); renderPayeeMaster();
+  markMaster(); persist(); renderPayeeList(); renderPayeeDatalist(); renderPayeeMaster();
 }
 function addHoten(){ DB.master.hoten.push({type:'その他',payee:'',amount:0,memo:'',paid:''}); renderHoten(); }
 function delHoten(i){ DB.master.hoten.splice(i,1); renderHoten(); }
@@ -739,7 +814,7 @@ function saveMaster(){
   DB.company.tel=document.getElementById('co-tel').value;
   DB.company.fax=document.getElementById('co-fax').value;
   DB.company.regno=document.getElementById('co-regno').value;
-  persist(); toast('マスタ・定数を保存しました'); calc();
+  markMaster(); persist(); toast('マスタ・定数を保存しました'); calc();
 }
 
 // ── 自由裁量売上益の履歴（JIYU-1）──
