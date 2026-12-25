@@ -89,6 +89,9 @@
     '単価_集計':           ['年数'],              // TANKA-1
     'マスタ_書く':         ['layout', 'recordId', '項目', '前'],   // MASTER-1
     'マスタ_作る':         ['layout', '項目'],
+    '先方売価_読む':       ['伝票番号'],   // BOXLOGIN-3: 受注入力の自前の窓口から移した 3 つ
+    '先方売価_書く':       ['伝票番号', '会社', '単価', '金額', 'メモ'],
+    '先方売価_一覧':       [],
     'Hubマスタ_一覧':      ['名'],
     'Hubマスタ_書く':      ['名', '行'],
     'Hubマスタ_まとめて書く': ['名', '行'],
@@ -244,6 +247,25 @@
     b.onclick = function () { Boxでログイン().catch(function () {}); };
     el.appendChild(b);
   }
+
+  // BOXLOGIN-3（12/25）: いま誰で入っているかと「Box で入り直す」。info@（共用の Google）で入っている人が、
+  //   自分の Box の ID に替えられるようにする（いままでは入っているとボタンが隠れて、替える道が無かった）
+  var 名札たち = [];
+  function 名札を描く(el) {
+    var o = 通行証(), m = '', box = false;
+    if (o && o.exp - Date.now() > 60 * 1000) { m = o.e; box = true; } else { 覚えているものを使う(); if (トークン && 期限 - Date.now() > 60 * 1000) m = メール; }
+    el.textContent = '';
+    if (!m) return;
+    var t = document.createElement('span'); t.textContent = '　' + m + (box ? '（Box）' : '');
+    t.title = box ? 'Box でログインしています' : 'Google でログインしています。自分の Box の ID で入ると、切れにくく、自分の権限で使えます';
+    el.appendChild(t);
+    var a = document.createElement('a'); a.href = '#'; a.textContent = box ? '入り直す' : 'Box で入り直す';
+    a.style.cssText = 'margin-left:6px;font-size:11px;color:#60a5fa;text-decoration:underline;cursor:pointer';
+    a.onclick = function (ev) { ev.preventDefault(); Boxでログイン().catch(function () {}); };
+    el.appendChild(a);
+  }
+  function 名札を直す() { 名札たち.forEach(function (el) { try { 名札を描く(el); } catch (e) {} }); }
+  try { global.addEventListener('fm-signin', 名札を直す); global.addEventListener('storage', function (e) { if (e && (e.key === 通行証置き場 || e.key === 置き場)) 名札を直す(); }); } catch (e) {}
 
   function 知らせる() {
     try {
@@ -441,6 +463,8 @@
       Boxのボタン(el);   // BOXLOGIN-1: Google のボタンが読めなくても Box は出す
       用意する().then(function () { 描く(el); }).catch(function () {});
     },
+    名札を置く: function (el) { if (!el) return; if (名札たち.indexOf(el) < 0) 名札たち.push(el); 名札を描く(el); },   // BOXLOGIN-3
+    ログアウト: function () { 忘れる(); },   // BOXLOGIN-3
     // 押されたときにサインインを始める（開いた瞬間に窓を出したくない画面向け）
     ようい: function () { return 用意する(); }
   };
