@@ -164,11 +164,21 @@
     } catch (e) { return { exp: 0, email: '' }; }
   }
 
+  // LSFULL-1（12/26 本多さん「ログインできたんだけどかわらない」）: 端末の保存場所（5MB）がいっぱいだと、ログインの記録が書けず、黙って元のままになっていた。
+  //   入らないときは、開けばまた取れる控え（最近開いた伝票 → FileMaker のマスタの写し）を空けて書き直す。返す: 書けたか
+  function 必ず置く(k, v) {
+    var 書く = function () { try { localStorage.setItem(k, v); return true; } catch (e) { return false; } };
+    if (書く()) return true;
+    var 空ける = function (re) { try { Object.keys(localStorage).forEach(function (x) { if (re.test(x)) localStorage.removeItem(x); }); } catch (e) {} };
+    空ける(/^fm_rec_/); if (書く()) return true;
+    空ける(/^fm_master_/); return 書く();
+  }
+
   function 名乗る(jwt) {
     トークン = jwt;
     var p = 中身を読む(jwt);
     期限 = p.exp; メール = p.email;
-    try { localStorage.setItem(置き場, jwt); } catch (e) {}
+    必ず置く(置き場, jwt);
     try { localStorage.setItem('fm_last_email', JSON.stringify({ e: String(p.email || ''), at: Date.now() })); } catch (e) {}   // RELOGIN-1: 続けて使っている人の取り直しに使う
     置き場所.forEach(function (el) { el.style.display = 'none'; });
     ログイン案内を消す();
@@ -178,7 +188,7 @@
 
   function 忘れる() {
     トークン = ''; 期限 = 0; メール = '';
-    try { localStorage.removeItem(置き場); localStorage.removeItem(通行証置き場); } catch (e) {}
+    try { localStorage.removeItem(置き場); 手元の通行証 = null; localStorage.removeItem(通行証置き場); } catch (e) {}
     置き場所.forEach(function (el) { el.style.display = 'inline-block'; });
     知らせる();
   }
@@ -188,7 +198,8 @@
   //   通行証があれば Google のトークンより先に使う（FileMaker 中継・速い中継・Hub 本体のどれにも通る）
   var HUB_EXEC = 'https://script.google.com/macros/s/AKfycbw9-8Nnq3jV9lCDUEf7JOvQM_yAy1ZYnOIab-TYP3TZ-BtH7RosxKSeXmr-FvkxMVhv/exec';
   var 通行証置き場 = 'hub_session';
-  function 通行証() { try { var o = JSON.parse(localStorage.getItem(通行証置き場) || 'null'); return (o && o.s) ? o : null; } catch (e) { return null; } }
+  var 手元の通行証 = null;   // LSFULL-1: どうしても書けなかったときだけ、この画面の中で覚える
+  function 通行証() { try { var o = JSON.parse(localStorage.getItem(通行証置き場) || 'null'); if (o && o.s) return o; } catch (e) {} return 手元の通行証; }
   function 通行証が生きている() { var o = 通行証(); return !!(o && o.exp - Date.now() > 60 * 1000); }
   function 済み() { return (トークン && 期限 - Date.now() > 60 * 1000) || 通行証が生きている(); }
   function Hubに(action, body) {   // ログイン前に使う公開の窓口（hub-auth の横取りを通さない: hubpub=1）
@@ -202,12 +213,13 @@
     if (更新中) return 更新中;
     更新中 = Hubに('boxLoginRenew', { hubSession: o.s }).then(function (j) { 更新中 = null;
       if (j && j.success && j.session) { 通行証を置く(j); return j.session; }
-      try { localStorage.removeItem(通行証置き場); } catch (e) {} return ''; })
+      try { 手元の通行証 = null; localStorage.removeItem(通行証置き場); } catch (e) {} return ''; })
       .catch(function () { 更新中 = null; return o.exp > Date.now() ? o.s : ''; });
     return 更新中;
   }
   function 通行証を置く(j) {
-    try { localStorage.setItem(通行証置き場, JSON.stringify({ s: j.session, e: j.email, n: j.name || '', exp: Number(j.exp) || (Date.now() + 11 * 3600 * 1000) })); } catch (e) {}
+    var o = { s: j.session, e: j.email, n: j.name || '', exp: Number(j.exp) || (Date.now() + 11 * 3600 * 1000) };
+    手元の通行証 = 必ず置く(通行証置き場, JSON.stringify(o)) ? null : o;
     メール = j.email || メール;
   }
   function 資格を得る() {   // { s: 通行証 } か { t: Google の ID トークン }
