@@ -34,19 +34,16 @@
     return 読込中;
   }
   var 取得中 = null;
-  function トークン() {
-    var t = 手元の(); if (t) return Promise.resolve(t);
-    if (取得中) return 取得中;
-    取得中 = FMを用意().then(function (f) { return f ? f.トークンをもらう() : ''; }).catch(function () { return ''; })
-      .then(function (x) { 取得中 = null; return x || 手元の(); });
-    return 取得中;
-  }
+  function トークン() { return FMを用意().then(function (f) { return f ? f.トークンをもらう() : ''; }).catch(function () { return ''; }); }
 
   // BOXLOGIN-1: Box の通行証があれば先に使う（切れていれば fm-bridge が裏で取り直す）。無ければ今までどおり Google
+  // BOXONLY-1（12/26）: Hub に入るのは Box だけ。Google のトークンは、面付の画面と逃げ道（fm_google=1）のほかは付けない
   function 資格() {
-    try { var o = JSON.parse(localStorage.getItem('hub_session') || 'null'); if (o && o.s && o.exp - Date.now() > 5 * 60 * 1000) return Promise.resolve({ s: o.s });
-      if (o && o.s) return FMを用意().then(function (f) { return (f && f.資格をもらう) ? f.資格をもらう() : { t: '' }; }).catch(function () { return { t: '' }; }); } catch (e) {}
-    return トークン().then(function (t) { return { t: t }; });
+    try { var o = JSON.parse(localStorage.getItem('hub_session') || 'null'); if (o && o.s && o.exp - Date.now() > 5 * 60 * 1000) return Promise.resolve({ s: o.s }); } catch (e) {}
+    if (取得中) return 取得中;
+    取得中 = FMを用意().then(function (f) { return (f && f.資格をもらう) ? f.資格をもらう() : { t: '' }; }).catch(function () { return { t: '' }; })
+      .then(function (r) { 取得中 = null; return r || { t: '' }; });
+    return 取得中;
   }
   // HUBAUTH-2（11/19 本多さん「問い合わせにちゃんとメールが入ってない」）: ログインが切れて Hub が断ったとき、
   //   黙って古い控えを出し続けないよう、上に赤い帯を出す。ログインし直すと（別の窓でも）この画面を読み直す
@@ -57,7 +54,7 @@
       if (!document.body || document.getElementById('hub-auth-help')) return;
       var d = document.createElement('div'); d.id = 'hub-auth-help';
       d.style.cssText = 'position:fixed;left:0;right:0;top:0;z-index:2147483001;background:#b91c1c;color:#fff;padding:9px 14px;font:700 14px/1.5 "Hiragino Sans","Yu Gothic UI","Meiryo",sans-serif;display:flex;gap:12px;align-items:center;flex-wrap:wrap';
-      d.innerHTML = '<span>Hub のログインが切れています。いま出ている問い合わせ・案件は古いままです。</span><button type="button" style="font:inherit;padding:4px 16px;border:0;border-radius:6px;background:#fff;color:#b91c1c;cursor:pointer">ログインする</button><span style="font-weight:400;font-size:12px">社内の Google アカウントで。ログインできたら自動で読み直します</span>';
+      d.innerHTML = '<span>Hub のログインが切れています。いま出ている問い合わせ・案件は古いままです。</span><button type="button" style="font:inherit;padding:4px 16px;border:0;border-radius:6px;background:#fff;color:#b91c1c;cursor:pointer">ログインする</button><span style="font-weight:400;font-size:12px">自分の Box の ID で。ログインできたら自動で読み直します</span>';
       d.querySelector('button').onclick = function () {
         FMを用意().then(function (f) { if (f && f.ログイン窓を開く) f.ログイン窓を開く(); else g.open(元 + 'fm-signin.html', 'fm_signin', 'width=460,height=420'); });
       };
@@ -68,7 +65,7 @@
       try { var last = Number(sessionStorage.getItem('hub_auth_reload') || 0); if (Date.now() - last < 2 * 60 * 1000) return; sessionStorage.setItem('hub_auth_reload', String(Date.now())); } catch (x) {}
       try { (g.top || g).location.reload(); } catch (x) { location.reload(); }
     }
-    try { g.addEventListener('storage', function (e) { if (e && e.key === 置き場 && e.newValue && 期限(e.newValue) - Date.now() > 2 * 60 * 1000) 読み直す(); }); } catch (e) {}
+    try { g.addEventListener('storage', function (e) { if (e && ((e.key === 'hub_session' && e.newValue) || (e.key === 置き場 && e.newValue && 期限(e.newValue) - Date.now() > 2 * 60 * 1000))) 読み直す(); }); } catch (e) {}
     try { g.addEventListener('fm-signin', function (e) { if (e && e.detail && e.detail.email) 読み直す(); }); } catch (e) {}
   }
   function 断られたか(res) {
@@ -96,5 +93,5 @@
       return p.then(function (res) { 断られたか(res); return res; });
     });
   };
-  g.HubAuth = { トークン: トークン, 名前: function () { var t = 手元の(); try { return t ? JSON.parse(atob(t.split('.')[1].replace(/-/g, '+').replace(/_/g, '/'))).email : ''; } catch (e) { return ''; } } };
+  g.HubAuth = { トークン: トークン, 名前: function () { try { var o = JSON.parse(localStorage.getItem('hub_session') || 'null'); if (o && o.e) return o.e; } catch (e) {} var t = 手元の(); try { return t ? JSON.parse(atob(t.split('.')[1].replace(/-/g, '+').replace(/_/g, '/'))).email : ''; } catch (e) { return ''; } } };
 })(window);

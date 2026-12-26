@@ -164,6 +164,11 @@
     } catch (e) { return { exp: 0, email: '' }; }
   }
 
+  // BOXONLY-1（12/26 本多さん「ボックス以外で入れないようにしてくれればいいかな」）: Hub に入るのは Box だけ。Google のログインは出さない・使わない。
+  //   面付ツール（関連会社へ公開。登録した Google か ID・パスワード）だけは、今までどおり Google も使う
+  //   Box が使えないときの逃げ道: localStorage の fm_google を '1' にする（サーバー側も HUB_GOOGLE_LOGIN=on にしないと通らない）
+  function Googleを使う() { if (global.MZ) return true; try { return localStorage.getItem('fm_google') === '1'; } catch (e) { return false; } }
+
   // LSFULL-1（12/26 本多さん「ログインできたんだけどかわらない」）: 端末の保存場所（5MB）がいっぱいだと、ログインの記録が書けず、黙って元のままになっていた。
   //   入らないときは、開けばまた取れる控え（最近開いた伝票 → FileMaker のマスタの写し）を空けて書き直す。返す: 書けたか
   function 必ず置く(k, v) {
@@ -201,7 +206,7 @@
   var 手元の通行証 = null;   // LSFULL-1: どうしても書けなかったときだけ、この画面の中で覚える
   function 通行証() { try { var o = JSON.parse(localStorage.getItem(通行証置き場) || 'null'); if (o && o.s) return o; } catch (e) {} return 手元の通行証; }
   function 通行証が生きている() { var o = 通行証(); return !!(o && o.exp - Date.now() > 60 * 1000); }
-  function 済み() { return (トークン && 期限 - Date.now() > 60 * 1000) || 通行証が生きている(); }
+  function 済み() { return (Googleを使う() && トークン && 期限 - Date.now() > 60 * 1000) || 通行証が生きている(); }
   function Hubに(action, body) {   // ログイン前に使う公開の窓口（hub-auth の横取りを通さない: hubpub=1）
     var b = { action: action }; Object.keys(body || {}).forEach(function (k) { b[k] = body[k]; });
     return fetch(HUB_EXEC + '?hubpub=1&action=' + encodeURIComponent(action), { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify(b), redirect: 'follow' }).then(function (r) { return r.json(); });
@@ -222,9 +227,24 @@
     手元の通行証 = 必ず置く(通行証置き場, JSON.stringify(o)) ? null : o;
     メール = j.email || メール;
   }
+  function 親の窓口() { try { var pf = 埋め込みか() && global.parent.FM; return pf && typeof pf.資格をもらう === 'function' ? pf : null; } catch (e) { return null; } }
   function 資格を得る() {   // { s: 通行証 } か { t: Google の ID トークン }
     return 通行証を得る().then(function (s) { if (s) return { s: s };
+      if (!Googleを使う()) return Boxを待つ();
       return トークンを得る().then(function (t) { var o = 通行証(); if (o && o.exp > Date.now()) return { s: o.s }; return { t: t }; }); });
+  }
+  // Box のログインを待つ（同時に何件呼ばれても、待つのは 1 つ）
+  var 待ち中 = null;
+  function Boxを待つ() {
+    if (待ち中) return 待ち中;
+    var pf = 親の窓口();
+    待ち中 = (pf ? pf.資格をもらう() : new Promise(function (done, fail) {
+      ログイン案内を出す(); 置き場所.forEach(function (el) { el.style.display = 'inline-block'; });
+      var 終わり = Date.now() + 20000;
+      (function 見る() { var o = 通行証(); if (o && o.exp > Date.now()) return done({ s: o.s });
+        if (Date.now() > 終わり) return fail(new Error('Hub に入っていません。上の「Box でログイン」を押してください')); setTimeout(見る, 500); })();
+    })).then(function (r) { 待ち中 = null; return r; }, function (e) { 待ち中 = null; throw e; });
+    return 待ち中;
   }
   function Boxでログイン() {
     var st = 'bx'; try { var a = new Uint8Array(24); crypto.getRandomValues(a); st += Array.prototype.map.call(a, function (b) { return ('0' + b.toString(16)).slice(-2); }).join(''); } catch (e) { st += String(Math.random()).slice(2) + String(Date.now()); }
@@ -265,7 +285,7 @@
   var 名札たち = [];
   function 名札を描く(el) {
     var o = 通行証(), m = '', box = false;
-    if (o && o.exp - Date.now() > 60 * 1000) { m = o.e; box = true; } else { 覚えているものを使う(); if (トークン && 期限 - Date.now() > 60 * 1000) m = メール; }
+    if (o && o.exp - Date.now() > 60 * 1000) { m = o.e; box = true; } else if (Googleを使う()) { 覚えているものを使う(); if (トークン && 期限 - Date.now() > 60 * 1000) m = メール; }
     el.textContent = '';
     if (!m) return;
     var t = document.createElement('span'); t.textContent = '　' + m + (box ? '（Box）' : '');
@@ -296,6 +316,7 @@
   }
 
   function 覚えているものを使う() {
+    if (!Googleを使う()) return;
     if (トークン && 期限 - Date.now() > 5 * 60 * 1000) return;   // SIGNIN-2: 手元のものが切れそうなら、ほかのタブが入れた新しいものを読み直す
     var jwt = '';
     try { jwt = localStorage.getItem(置き場) || ''; } catch (e) {}
@@ -308,6 +329,7 @@
   //   Hub の中（iframe）では一番外の画面がやる。試すのは 15 分に 1 回まで（何度も出すと Google が自動ログインを休む）
   var 最後の取り直し = 0;
   function 静かに取り直す() {
+    if (!Googleを使う()) return;
     if (埋め込みか()) return; if (通行証()) return; if (Date.now() - 最後の取り直し < 15 * 60 * 1000) return;   // Box でログインしている人は Google を使わない
     try { if (document.visibilityState && document.visibilityState !== 'visible') return; } catch (e) {}
     var 前 = ''; try { var lm = JSON.parse(localStorage.getItem('fm_last_email') || 'null'); if (lm && Date.now() - lm.at < 12 * 3600 * 1000) 前 = lm.e; } catch (e) {}
@@ -318,7 +340,10 @@
   }
   try { setInterval(静かに取り直す, 60 * 1000); document.addEventListener('visibilitychange', function () { setTimeout(静かに取り直す, 500); }); } catch (e) {}
   // SIGNIN-2: ほかのタブ・親の画面・ログインの窓がトークンを入れたら、すぐ使う
-  try { global.addEventListener('storage', function (e) { if (e && e.key === 置き場 && e.newValue && e.newValue !== トークン && 中身を読む(e.newValue).exp - Date.now() > 5 * 60 * 1000) { 名乗る(e.newValue); ログイン案内を消す(); } }); } catch (e) {}
+  try { global.addEventListener('storage', function (e) { if (Googleを使う() && e && e.key === 置き場 && e.newValue && e.newValue !== トークン && 中身を読む(e.newValue).exp - Date.now() > 5 * 60 * 1000) { 名乗る(e.newValue); ログイン案内を消す(); } }); } catch (e) {}
+  // ほかの画面・ログインの窓で Box に入ったら、この画面もすぐ使えるようにする
+  try { global.addEventListener('storage', function (e) { if (!e || e.key !== 通行証置き場 || !e.newValue || !通行証が生きている()) return;
+    メール = 通行証().e || メール; 置き場所.forEach(function (el) { el.style.display = 'none'; }); ログイン案内を消す(); if (!e.oldValue) 知らせる(); }); } catch (e) {}
   function 埋め込みか() { try { return global.parent && global.parent !== global; } catch (e) { return true; } }
   function 親に頼む() {   // Hub の中（iframe）なら、一番外の画面の FM にサインインを頼む（そちらなら Google の窓が出せる）
     try { var pf = 埋め込みか() && global.parent.FM; if (pf && typeof pf.トークンをもらう === 'function') return Promise.race([pf.トークンをもらう().then(function (t) { if (t) 名乗る(t); return t; }).catch(function () { return ''; }), new Promise(function (r) { setTimeout(function () { r(''); }, 8000); })]); } catch (e) {}
@@ -329,10 +354,33 @@
     try { if (document.getElementById('fm-login-help') || !document.body) return;
       var d = document.createElement('div'); d.id = 'fm-login-help';
       d.style.cssText = 'position:fixed;left:0;right:0;top:0;z-index:2147483000;background:#b45309;color:#fff;padding:8px 14px;font-size:14px;font-weight:700;display:flex;gap:12px;align-items:center;flex-wrap:wrap';
-      d.innerHTML = '<span>FileMaker（中継）のログインが切れました。</span><button type="button" style="font:inherit;font-weight:700;padding:4px 16px;border:0;background:#fff;color:#92400e;cursor:pointer">ログインする</button><span style="font-weight:400;font-size:12px">別の窓が開きます。ログインできたら、この画面は自動で読み直します</span>';
-      d.querySelector('button').onclick = function () { ログイン窓を開く(); };
+if (!Googleを使う()) d.innerHTML = '<span>Hub に入るには、自分の Box の ID でログインしてください。</span>';
+      else {d.innerHTML = '<span>FileMaker（中継）のログインが切れました。</span><button type="button" style="font:inherit;font-weight:700;padding:4px 16px;border:0;background:#fff;color:#92400e;cursor:pointer">ログインする</button><span style="font-weight:400;font-size:12px">別の窓が開きます。ログインできたら、この画面は自動で読み直します</span>';
+      d.querySelector('button').onclick = function () { ログイン窓を開く(); }; }
       Boxのボタン(d);   // BOXLOGIN-1
       document.body.appendChild(d); } catch (e) {}
+  }
+  // BOXONLY-1: Hub の入口。Box で入るまで画面を覆う（会社を選ぶだけで、端末に残っている控えが見えていた）
+  function 入口を閉める(文) {
+    if (Googleを使う() || document.getElementById('hub-box-gate') || !document.body) return;
+    var d = document.createElement('div'); d.id = 'hub-box-gate'; d.setAttribute('role', 'dialog'); d.setAttribute('aria-modal', 'true'); d.setAttribute('aria-label', 'ログイン');
+    d.style.cssText = 'position:fixed;inset:0;z-index:2147483600;background:#1f2937;display:flex;align-items:center;justify-content:center;padding:16px;font-family:"Hiragino Sans","Yu Gothic UI","Meiryo",sans-serif';
+    d.innerHTML = '<div style="background:#fff;color:#111;width:min(420px,100%);padding:32px 28px;text-align:center;border-radius:6px"><div style="font-size:24px;font-weight:800">TOKIWA HUB</div>'
+      + '<p style="font-size:16px;line-height:1.8;margin:16px 0">自分の Box の ID で<br>ログインしてください</p><button type="button" style="font:inherit;font-size:18px;font-weight:700;width:100%;padding:14px;border:0;border-radius:6px;background:#0061d5;color:#fff;cursor:pointer">Box でログイン</button>'
+      + '<p role="status" style="font-size:13px;line-height:1.7;color:#4b5563;margin:14px 0 0"></p></div>';
+    var b = d.querySelector('button'), m = d.querySelector('[role=status]'); m.textContent = 文 || 'Box の ID がない方は、本多・福永まで。';
+    b.onclick = function () { b.disabled = true; b.textContent = '開いた窓でログインしてください'; Boxでログイン().catch(function () {}).then(function () { b.disabled = false; b.textContent = 'Box でログイン'; }); };
+    document.body.appendChild(d); try { b.focus(); } catch (e) {}
+  }
+  function 入口() {
+    if (Googleを使う()) return;
+    var 見る = function () { var o = 通行証(); if (!o) return 入口を閉める(); if (o.exp - Date.now() < 5 * 60 * 1000) 通行証を得る().then(function (x) { if (!x) 入口を閉める('ログインの期限が切れました。もう一度ログインしてください。'); }); };
+    見る(); setInterval(見る, 60 * 1000);
+    global.addEventListener('fm-signin', function () {
+      var g = document.getElementById('hub-box-gate');
+      if (通行証が生きている()) { if (g) { g.remove(); if (!手元の通行証) location.reload(); } }   // 入ったら読み直して、データを取り直す
+      else 見る();
+    });
   }
   function ログイン窓を開く() {
     var base = ''; try { var sc = document.querySelector('script[src*="fm-bridge.js"]'); base = sc ? String(sc.getAttribute('src')).replace(/fm-bridge\.js.*$/, '') : ''; } catch (e) {}
@@ -371,6 +419,7 @@
 
   var 用意 = null;
   function 用意する() {
+    if (!Googleを使う()) return Promise.resolve();   // BOXONLY-1: Google の部品は読み込まない
     if (用意) return 用意;
     用意 = GISを読む().then(function () {
       // RELOGIN-1（12/12 本多さん「Hub を使うとき、Google のログインを毎回しないといけない」）:
@@ -392,13 +441,14 @@
     if (!el || el.getAttribute('data-fm-drawn')) return;
     el.setAttribute('data-fm-drawn', '1');
     el.style.display = 済み() ? 'none' : 'inline-block';
-    try {
+    if (Googleを使う()) try {
       google.accounts.id.renderButton(el, { type: 'standard', size: 'small', text: 'signin' });
     } catch (e) {}
     Boxのボタン(el);   // BOXLOGIN-1
   }
 
   function トークンを得る() {
+    if (!Googleを使う()) return Promise.resolve('');
     覚えているものを使う();
     if (トークン && 期限 - Date.now() > 5 * 60 * 1000) return Promise.resolve(トークン);
     トークン = ''; メール = '';
@@ -473,7 +523,7 @@
 
   global.FM = {
     呼ぶ: 呼ぶ,
-    名乗っている: function () { var o = 通行証(); if (o && o.exp - Date.now() > 60 * 1000) return o.e; 覚えているものを使う(); return (トークン && 期限 - Date.now() > 60 * 1000) ? メール : ''; },   // BOXLOGIN-1: Box の通行証が先
+    名乗っている: function () { var o = 通行証(); if (o && o.exp - Date.now() > 60 * 1000) return o.e; if (!Googleを使う()) return ''; 覚えているものを使う(); return (トークン && 期限 - Date.now() > 60 * 1000) ? メール : ''; },   // BOXLOGIN-1: Box の通行証が先
     資格をもらう: function () { return 資格を得る(); },   // BOXLOGIN-1: hub-auth.js から
     Boxでログイン: function () { return Boxでログイン(); },   // SIGNIN-2: 期限切れは「まだ」にする
     トークンをもらう: function () { return トークンを得る(); },   // 組み込んだ画面（iframe）から頼まれたとき
@@ -486,6 +536,7 @@
       用意する().then(function () { 描く(el); }).catch(function () {});
     },
     名札を置く: function (el) { if (!el) return; if (名札たち.indexOf(el) < 0) 名札たち.push(el); 名札を描く(el); },   // BOXLOGIN-3
+    入口: 入口,   // BOXONLY-1: Hub 本体（index.html）から
     ログアウト: function () { ログアウトする(); },   // BOXLOGIN-3
     // 押されたときにサインインを始める（開いた瞬間に窓を出したくない画面向け）
     ようい: function () { return 用意する(); }

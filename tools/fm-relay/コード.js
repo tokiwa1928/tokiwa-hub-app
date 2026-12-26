@@ -1445,6 +1445,8 @@ function authorize_(req) {
     return { email: String(hj.email).toLowerCase(), box: true };
   }
   if (!req.idToken) throw new Error('サインインが必要です');
+  // BOXONLY-1（12/26）: Hub に入るのは Box だけ。逃げ道はスクリプト プロパティ GOOGLE_LOGIN=on（面付ツールは別の入口なので変わらない）
+  if (String(props.getProperty('GOOGLE_LOGIN') || '').toLowerCase() !== 'on') throw new Error('サインインが必要です（Box でログインしてください）');
 
   var info  = トークンの中身_(req.idToken, 'サインインを確認できませんでした');
   var email = String(info.email || '').toLowerCase();

@@ -87,6 +87,7 @@ async function authorize(req, env) {
     return who;
   }
   if (!req.idToken) throw new Error('サインインが必要です');
+  if (String(env.GOOGLE_LOGIN || '').toLowerCase() !== 'on') throw new Error('サインインが必要です（Box でログインしてください）');   // BOXONLY-1: Hub に入るのは Box だけ
   const key = await sha256(String(req.idToken));
   const hit = mem.users.get(key);
   if (hit && hit.exp > Date.now()) return hit;
