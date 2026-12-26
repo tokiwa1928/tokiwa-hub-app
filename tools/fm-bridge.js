@@ -271,11 +271,21 @@
     var t = document.createElement('span'); t.textContent = '　' + m + (box ? '（Box）' : '');
     t.title = box ? 'Box でログインしています' : 'Google でログインしています。自分の Box の ID で入ると、切れにくく、自分の権限で使えます';
     el.appendChild(t);
-    var a = document.createElement('a'); a.href = '#'; a.textContent = box ? '入り直す' : 'Box で入り直す';
+    var a = document.createElement('a'); a.href = '#'; a.textContent = box ? 'ログアウト' : 'Box でログイン';
     a.style.cssText = 'margin-left:6px;font-size:11px;color:#60a5fa;text-decoration:underline;cursor:pointer';
-    a.onclick = function (ev) { ev.preventDefault(); Boxでログイン().catch(function () {}); };
+    a.onclick = function (ev) { ev.preventDefault(); if (box) ログアウトする(); else Boxでログイン().catch(function () {}); };
     el.appendChild(a);
   }
+  // BOXLOGIN-4（12/26 本多さん「入りなおすではなく、ログイン、ログアウトでいい」）: 押したら、開いているほかの Hub の画面でもログアウトする。
+  //   直前の人を忘れ、Google の自動ログインも止める（止めないと、すぐ Google で入ってしまう）
+  var ログアウトの印 = 'fm_logout_at';
+  function 手元を空にする() {
+    try { localStorage.removeItem('fm_last_email'); } catch (e) {}
+    忘れる();
+    try { google.accounts.id.disableAutoSelect(); } catch (e) {}
+  }
+  function ログアウトする() { 手元を空にする(); try { localStorage.setItem(ログアウトの印, String(Date.now())); } catch (e) {} }
+  try { global.addEventListener('storage', function (e) { if (e && e.key === ログアウトの印 && e.newValue) 手元を空にする(); }); } catch (e) {}
   function 名札を直す() { 名札たち.forEach(function (el) { try { 名札を描く(el); } catch (e) {} }); }
   try { global.addEventListener('fm-signin', 名札を直す); global.addEventListener('storage', function (e) { if (e && (e.key === 通行証置き場 || e.key === 置き場)) 名札を直す(); }); } catch (e) {}
 
@@ -476,7 +486,7 @@
       用意する().then(function () { 描く(el); }).catch(function () {});
     },
     名札を置く: function (el) { if (!el) return; if (名札たち.indexOf(el) < 0) 名札たち.push(el); 名札を描く(el); },   // BOXLOGIN-3
-    ログアウト: function () { 忘れる(); },   // BOXLOGIN-3
+    ログアウト: function () { ログアウトする(); },   // BOXLOGIN-3
     // 押されたときにサインインを始める（開いた瞬間に窓を出したくない画面向け）
     ようい: function () { return 用意する(); }
   };
