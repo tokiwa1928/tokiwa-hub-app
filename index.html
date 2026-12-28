@@ -4582,10 +4582,38 @@ var _idbSavePending_=false;
 function _idbSaveSoon_(){ _idbSavePending_=true; if(_idbSaveTimer) clearTimeout(_idbSaveTimer); _idbSaveTimer=setTimeout(function(){ _idbSaveTimer=null; _whenIdle_(function(){ if(_idbSavePending_){ _idbSavePending_=false; _idbSaveNow_(); } }, 15000); }, 1500); }   // SPEED-3: 21MB の書き出し（0.2〜0.4 秒固まる）は手が止まってから
 try{ window.addEventListener('pagehide', function(){ if(_idbSaveTimer || _idbSavePending_){ _idbSavePending_=false; _idbSaveNow_(); } }); }catch(e){}
 // 項目ごとの「中身の印」（ツールが localStorage の控えのどこを変えたかを見分ける）
+// LSSAFE-1（12/28）: 控え（localStorage）は 5MB に入らず古いままのことがある。道具が古い控えに 1 行足して丸ごと書き戻すと、
+//   項目を丸ごと入れ替える取り込みでは、本体の行が古い控えの分まで減る（案件 2,201 → 836 になりうる）。
+//   そこで、控えの「行ごとの印」を覚えておき、道具が 足した行・変えた行・消した行 だけを本体に当てる。控えに元から無い行には触らない
+var _lsRowSig_=null;
+function _lsHash_(s){ var h=5381; for(var i=0;i<s.length;i++) h=((h*33)^s.charCodeAt(i))|0; return s.length+':'+h; }
+function _lsRowsOf_(v){ if(!Array.isArray(v)) return null; var m={}; for(var i=0;i<v.length;i++){ var r=v[i]; if(!r||typeof r!=='object'||r.id==null||r.id==='') return null; var id=String(r.id); if(Object.prototype.hasOwnProperty.call(m,id)) return null; var s; try{ s=JSON.stringify(r); }catch(e){ return null; } m[id]=_lsHash_(s); } return m; }
+function _lsRowSigOf_(obj){ var out={}; Object.keys(obj||{}).forEach(function(k){ out[k]=_lsRowsOf_(obj[k]); }); return out; }
+var _LS_NOIMPORT_=['inquiries','history','master'];   // 控えでは軽くしてある（問い合わせは要点だけ・履歴や用紙マスタは空のことがある）。道具は変えないので、控えから取り込まない
+function _lsImportKey_(k, _ls){
+  var now=_lsRowsOf_(_ls[k]), prev=_lsRowSig_ ? _lsRowSig_[k] : null, cur=DB[k];
+  if(prev===undefined) prev={};   // 道具が新しく作った項目: 全部「足した行」として扱う
+  if(now && prev && (cur==null || Array.isArray(cur))){
+    cur=cur||[]; var up=[], del=[], pc=0;
+    Object.keys(now).forEach(function(id){ if(now[id]!==prev[id]) up.push(id); });
+    Object.keys(prev).forEach(function(id){ pc++; if(!Object.prototype.hasOwnProperty.call(now,id)) del.push(id); });
+    if(del.length>=20 && del.length>pc*0.5){ console.warn('[Tools] '+k+': 控えから '+del.length+'/'+pc+' 行が消えています。まとめて消すのは取り込みません'); del=[]; }
+    if(!up.length && !del.length) return '';
+    var byId={}; _ls[k].forEach(function(r){ byId[String(r.id)]=r; });
+    var pos={}; cur.forEach(function(r,i){ if(r && r.id!=null) pos[String(r.id)]=i; });
+    var out=cur.slice();
+    up.forEach(function(id){ if(Object.prototype.hasOwnProperty.call(pos,id)) out[pos[id]]=byId[id]; else out.push(byId[id]); });
+    if(del.length){ var dm={}; del.forEach(function(id){ dm[id]=1; }); out=out.filter(function(r){ return !(r && r.id!=null && dm[String(r.id)]); }); }
+    DB[k]=out; return k+'(+'+up.length+'/-'+del.length+')';
+  }
+  // id の無い項目（設定など）は今までどおり丸ごと。ただし、行が半分より少なくなる配列は入れ替えない
+  if(Array.isArray(cur) && Array.isArray(_ls[k]) && cur.length>=20 && _ls[k].length<cur.length*0.5){ console.warn('[Tools] '+k+': 控えの方がずっと少ない（'+_ls[k].length+'/'+cur.length+'）ので取り込みません'); return ''; }
+  DB[k]=_ls[k]; return k;
+}
 function _lsSigOf_(obj){ var out={}; Object.keys(obj||{}).forEach(function(k){ var s; try{ s=JSON.stringify(obj[k]); }catch(e){ s=''; } s=s||''; var h=5381; for(var i=0;i<s.length;i++) h=((h*33)^s.charCodeAt(i))|0; out[k]=s.length+':'+h; }); return out; }
 // 起動直後: IndexedDB の控えがあれば、それで本体を置き換える（localStorage の控えより新しい）
 function _idbBoot_(){
-  try{ var _r=localStorage.getItem(DBKEY); _lsKeySig_=_r?_lsSigOf_(JSON.parse(_r)):null; }catch(e){ _lsKeySig_=null; }
+  try{ var _r=localStorage.getItem(DBKEY); var _rj=_r?JSON.parse(_r):null; _lsKeySig_=_rj?_lsSigOf_(_rj):null; _lsRowSig_=_rj?_lsRowSigOf_(_rj):null; }catch(e){ _lsKeySig_=null; _lsRowSig_=null; }
   return _idbGet_(_IDB_KEY).catch(function(e){ console.warn('[IDB] 読めず', e); return null; }).then(function(rec){
     if(rec && rec.json){
       try{ loadDB(rec.json); _dbSource_='idb'; }catch(e){ console.warn('[IDB] 控えが壊れています', e); }
@@ -4618,7 +4646,7 @@ function _persistLocalNow_(){
   var now=Date.now();
   if(_lsFailAt_ && now-_lsFailAt_<60000) return _idbLoaded_?0:-1;
   for(let lvl=0; lvl<=2; lvl++){
-    try{ var _m=_localMirror_(DB, lvl); localStorage.setItem(DBKEY, JSON.stringify(_m)); if(lvl===0 && !_lsYohaku_()) continue; _lsFailAt_=0; try{ _lsKeySig_=_lsSigOf_(_m); }catch(_){} return lvl; }
+    try{ var _m=_localMirror_(DB, lvl); localStorage.setItem(DBKEY, JSON.stringify(_m)); if(lvl===0 && !_lsYohaku_()) continue; _lsFailAt_=0; try{ _lsKeySig_=_lsSigOf_(_m); _lsRowSig_=_lsRowSigOf_(_m); }catch(_){} return lvl; }
     catch(e){ /* さらに削って再試行 */ }
   }
   _lsFailAt_=now;
@@ -30949,8 +30977,8 @@ try {
       if(!raw) return;
       // LOCAL-IDB-1: 丸ごと入れ替えない。ツールが変えた項目（控えの中身が変わった項目）だけ本体に取り込む
       var _ls=JSON.parse(raw), _sig=_lsSigOf_(_ls), _changed=[];
-      if(_lsKeySig_){ Object.keys(_sig).forEach(function(k){ if(_LS_SKIP_KEYS_.indexOf(k)>=0) return;   /* LSSLIM-1: 控えに入れない項目は、控えから取り込まない */ if(_sig[k]!==_lsKeySig_[k]){ _changed.push(k); DB[k]=_ls[k]; } }); }
-      _lsKeySig_=_sig;
+      if(_lsKeySig_){ Object.keys(_sig).forEach(function(k){ if(_LS_SKIP_KEYS_.indexOf(k)>=0) return;   /* LSSLIM-1: 控えに入れない項目は、控えから取り込まない */ if(_LS_NOIMPORT_.indexOf(k)>=0) return;   /* LSSAFE-1 */ if(_sig[k]!==_lsKeySig_[k]){ var _w=_lsImportKey_(k,_ls); if(_w) _changed.push(_w); } }); }
+      _lsKeySig_=_sig; try{ _lsRowSig_=_lsRowSigOf_(_ls); }catch(_e){ _lsRowSig_=null; }
       if(!_changed.length){ console.log('[Tools] 変わった項目なし'); return; }
       console.log('[Tools] 取り込んだ項目:', _changed.join(', '));
       _idbSaveSoon_();
