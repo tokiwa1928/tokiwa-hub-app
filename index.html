@@ -4479,42 +4479,41 @@ function _backfillMasterNos_(){
     if(!DB.conf) DB.conf = {};
     var changed = false;
 
-    // 案件 → 紐付く各書類を順番に継承 (案件 ID で照合)
+    // BACKFILL-FAST-1（12/28 本多さん「帳票の画面が白いまま長い」）: ここが Hub を開くたびに 十数秒 止めていた。
+    //   ① 問い合わせ（8,700 件）は サーバーの別の置き場から毎回読み直すので、P番号が残らない。開くたびに 8,700 件へ振り直し、
+    //      そのたびに FileMaker の中継を呼んでいた（1 回開くと 2 万回以上）。P番号も 1 回で 8,700 ずつ進んでいた。
+    //      → 案件に結び付いていない問い合わせには、ここでは振らない（要るときに _ensureMasterNo_ が振る）
+    //   ② 案件 1 件ごとに 全部の書類をひと回りしていた（2,200 × 2 万）。→ 案件の表を 1 回作って、書類は 1 回だけ回る
+    var _pm = {};
     (DB.projects || []).forEach(function(p){
+      if(!p) return;
       if(!p.master_no){ p.master_no = _nextMasterNo_(); changed = true; }
-      var pid = p.id;
-      [
-        {arr: DB.estimates,              key:'projectId'},
-        {arr: DB.history,                key:'projectId'},
-        {arr: DB.outsourceQuoteRequests, key:'projectId'},
-        {arr: DB.proofings,              key:'projectId'},
-        {arr: DB.purchases,              key:'projectId'},
-        {arr: DB.outsource,              key:'projectId'},
-        {arr: DB.deliveryItems,          key:'projectId'},
-        {arr: DB.invoices,               key:'projectId'},
-        {arr: DB.receipts,               key:'projectId'},
-        {arr: DB.payments,               key:'projectId'},
-        {arr: DB.payouts,                key:'projectId'}
-      ].forEach(function(s){
-        (s.arr || []).forEach(function(item){
-          if(item && item[s.key] === pid && !item.master_no){
-            item.master_no = p.master_no;
-            changed = true;
-          }
-        });
-      });
-
-      // 連絡 → 案件にリンクされていれば継承
-      (DB.inquiries || []).forEach(function(inq){
-        if(inq && inq.linked_project_id === pid && !inq.master_no){
-          inq.master_no = p.master_no;
-          changed = true;
-        }
+      if(p.id != null && p.id !== '') _pm[String(p.id)] = p.master_no;
+    });
+    [
+      {arr: DB.estimates,              key:'projectId'},
+      {arr: DB.history,                key:'projectId'},
+      {arr: DB.outsourceQuoteRequests, key:'projectId'},
+      {arr: DB.proofings,              key:'projectId'},
+      {arr: DB.purchases,              key:'projectId'},
+      {arr: DB.outsource,              key:'projectId'},
+      {arr: DB.deliveryItems,          key:'projectId'},
+      {arr: DB.invoices,               key:'projectId'},
+      {arr: DB.receipts,               key:'projectId'},
+      {arr: DB.payments,               key:'projectId'},
+      {arr: DB.payouts,                key:'projectId'},
+      {arr: DB.inquiries,              key:'linked_project_id'}   // 連絡 → 案件にリンクされていれば継承
+    ].forEach(function(s){
+      (s.arr || []).forEach(function(item){
+        if(!item || item.master_no) return;
+        var k = item[s.key]; if(k == null || k === '') return;
+        var mn = _pm[String(k)];
+        if(mn){ item.master_no = mn; changed = true; }
       });
     });
 
-    // 案件未紐付けの単独書類にも個別に番号を割り当て
-    ['inquiries','estimates','history','outsourceQuoteRequests','proofings','purchases','outsource','deliveryItems','invoices','receipts','payments','payouts'].forEach(function(k){
+    // 案件未紐付けの単独書類にも個別に番号を割り当て（問い合わせは除く。上の ① を参照）
+    ['estimates','history','outsourceQuoteRequests','proofings','purchases','outsource','deliveryItems','invoices','receipts','payments','payouts'].forEach(function(k){
       (DB[k] || []).forEach(function(item){
         if(item && !item.master_no){ item.master_no = _nextMasterNo_(); changed = true; }
       });
@@ -45968,7 +45967,8 @@ function _nextMasterNo_(){
   var counter = (DB.conf._masterNoCounter || 0);
   var next = Math.max(maxFromData, counter) + 1;
   DB.conf._masterNoCounter = next;
-  try{ if(_hubFmOn_()) FM.呼ぶ('見積_P番号を揃える',['P'+String(next).padStart(4,'0')]).catch(function(){}); }catch(e){}   // HUBMITSU-1: 中継の採番と揃える
+  // BACKFILL-FAST-1: 続けて何件も振るときは、中継へは最後の番号を 1 回だけ知らせる（前は 1 件ごとに呼んでいた）
+  try{ window._mnAlignNext_=next; if(!window._mnAlignT_) window._mnAlignT_=setTimeout(function(){ window._mnAlignT_=null; try{ if(_hubFmOn_()) FM.呼ぶ('見積_P番号を揃える',['P'+String(window._mnAlignNext_).padStart(4,'0')]).catch(function(){}); }catch(e){} }, 1500); }catch(e){}   // HUBMITSU-1: 中継の採番と揃える
   return String(next).padStart(4, '0');
 }
 
