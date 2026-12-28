@@ -48753,10 +48753,20 @@ function _caseFolderMoveAttachments_(p){
   var ids=(p.attachments||[]).filter(function(a){ return a&&a.driveFileId&&!a.movedToCase; }).map(function(a){ return a.driveFileId; }); if(!ids.length) return;
   callCloudAPI('moveFilesToFolder',{},{ fileIds:ids, folderId:cf.subs['01_問い合わせ'].id }).then(function(r){ if(r&&r.success){ (p.attachments||[]).forEach(function(a){ if(a&&ids.indexOf(a.driveFileId)>=0) a.movedToCase=true; }); if(typeof saveDB==='function') saveDB(); } }).catch(function(){});
 }
+// LAZYROW-1（12/28 本多さん「帳票の画面が白いまま長い」）: 案件の一覧は 100 行ぶんの「くわしい欄」を先に作っていて、
+//   その 1 行ごとに 案件フォルダの用意・FileMaker の段階さがし（索引 7.5 万行を毎回ひと回り）・予定の問い合わせ を走らせていた。
+//   Hub を開いてから 30 秒ほど画面が止まり、同じ Hub から開いた別のタブ（帳票・見積書）まで白いまま待たされていた。
+//   くわしい欄が実際に画面に出たときだけ走らせる
+function _whenSeen_(id, fn){
+  var el=document.getElementById(id); if(!el) return;
+  if(typeof IntersectionObserver!=='function'){ fn(); return; }
+  var io=new IntersectionObserver(function(es){ for(var i=0;i<es.length;i++){ if(es[i].isIntersecting){ try{ io.disconnect(); }catch(e){} fn(); return; } } }, { rootMargin:'200px' });
+  io.observe(el);
+}
 function _caseFolderBlockHTML_(r){
   if(!r||!r.master_no) return '';
   var id='case-folder-'+String(r.id||'').replace(/[^\w-]/g,'_');
-  setTimeout(function(){ try{ _caseFolderFill_(r,id); }catch(e){ console.warn('[案件フォルダ]',e); } },60);
+  setTimeout(function(){ _whenSeen_(id, function(){ try{ _caseFolderFill_(r,id); }catch(e){ console.warn('[案件フォルダ]',e); } }); },60);
   return '<div id="'+id+'" style="margin:0 0 10px;padding:8px 10px;background:#f8fafc;border:1px solid #e2e8f0;font-size:11.5px"><div style="font-weight:700;color:#1e40af">📁 案件フォルダ P'+r.master_no+'</div><div style="color:#64748b">用意しています…</div></div>';
 }
 function _caseFolderFill_(r, elId){
@@ -48800,7 +48810,7 @@ function _ankenFmHistory_(r, elId){
 }
 function _ankenHistoryHTML_(r){
   var _fmId='anken-fm-'+String((r&&r.id)||'').replace(/[^\w-]/g,'_'); var _fmBox='';
-  if(r&&(typeof _projFmNo_==='function'&&_projFmNo_(r)||(r.fm&&r.fm['fm-anken']))){ _fmBox='<div id="'+_fmId+'" style="margin:0 0 10px;padding:6px 10px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:6px;font-size:11px;color:#64748b">FileMaker の段階を探しています…</div>'; setTimeout(function(){ try{ _ankenFmHistory_(r,_fmId); }catch(e){ console.warn('[FM段階]',e); } },50); }
+  if(r&&(typeof _projFmNo_==='function'&&_projFmNo_(r)||(r.fm&&r.fm['fm-anken']))){ _fmBox='<div id="'+_fmId+'" style="margin:0 0 10px;padding:6px 10px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:6px;font-size:11px;color:#64748b">FileMaker の段階を探しています…</div>'; setTimeout(function(){ _whenSeen_(_fmId, function(){ try{ _ankenFmHistory_(r,_fmId); }catch(e){ console.warn('[FM段階]',e); } }); },50); }
   if(!r||!r.master_no) return _fmBox;
   var mn=r.master_no; var esc=function(v){ return (typeof _escDiff==='function')?_escDiff(String(v==null?'':v)):String(v==null?'':v); };
   var yen=function(n){ n=Number(n)||0; return n?'¥'+Math.round(n).toLocaleString():''; };
@@ -48821,7 +48831,7 @@ var _YOTEI_COL_ = { '自社便':'#1d4ed8', '受取':'#c2410c', '持込':'#a16207
 function _ankenYoteiHTML_(r){
   var no=(typeof _projFmNo_==='function')?_projFmNo_(r):''; if(!no || String(no).length<4) return '';
   var id='anken-yotei-'+String(no).replace(/[^\w-]/g,'_'); var q=String(no).replace(/[^\w-]/g,'');
-  setTimeout(function(){ try{ _ankenYoteiLoad_(no,id); }catch(e){ console.warn('[予定]',e); } },80);
+  setTimeout(function(){ _whenSeen_(id, function(){ try{ _ankenYoteiLoad_(no,id); }catch(e){ console.warn('[予定]',e); } }); },80);
   var btn=function(k,label){ return '<button class="btn" style="font-size:11px;padding:2px 8px" onclick="event.stopPropagation();_ankenYoteiAdd_(\''+q+'\',\''+k+'\')">'+label+'</button>'; };
   return '<div style="margin:0 0 10px;padding:6px 10px;background:#eef2ff;border:1px solid #c7d2fe;border-left:4px solid #4338ca;border-radius:6px;font-size:11.5px">'
     +'<div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap"><b style="color:#3730a3">🗓 この伝票の予定・記録</b><span style="margin-left:auto"></span>'+btn('受取','＋ 受取')+btn('持込','＋ 持込')+btn('見積提出','＋ 見積提出')+btn('自社便','＋ 納品')+'</div>'
