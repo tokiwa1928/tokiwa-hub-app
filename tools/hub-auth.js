@@ -70,6 +70,8 @@
     }
     try { g.addEventListener('storage', function (e) { if (e && e.key === 置き場 && e.newValue && 期限(e.newValue) - Date.now() > 2 * 60 * 1000) 読み直す(); }); } catch (e) {}
     try { g.addEventListener('fm-signin', function (e) { if (e && e.detail && e.detail.email) 読み直す(); }); } catch (e) {}
+    // BOXBAND-1: 別の窓で Box にログインしたとき（通行証 hub_session が置かれたとき）も読み直す
+    try { g.addEventListener('storage', function (e) { if (!e || e.key !== 'hub_session' || !e.newValue) return; var o = null; try { o = JSON.parse(e.newValue); } catch (x) {} if (o && o.s && o.exp - Date.now() > 5 * 60 * 1000) 読み直す(); }); } catch (e) {}
   }
   function 断られたか(res) {
     try {

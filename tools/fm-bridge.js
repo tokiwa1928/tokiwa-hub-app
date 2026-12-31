@@ -289,6 +289,15 @@
   function 名札を直す() { 名札たち.forEach(function (el) { try { 名札を描く(el); } catch (e) {} }); }
   try { global.addEventListener('fm-signin', 名札を直す); global.addEventListener('storage', function (e) { if (e && (e.key === 通行証置き場 || e.key === 置き場)) 名札を直す(); }); } catch (e) {}
 
+  // BOXBAND-1（1/1 本多さん「別の窓で Box ログインしても、帯が消えない」）: 別の窓・別のタブで Box にログインしたとき、
+  //   今までは Google のログインのときしか、この画面の帯を消していなかった。Box の通行証が置かれたら、同じように帯を消して続きを進める
+  try { global.addEventListener('storage', function (e) {
+    if (!e || e.key !== 通行証置き場 || !e.newValue) return;
+    var o = null; try { o = JSON.parse(e.newValue); } catch (x) {} if (!o || !o.s || !(o.exp - Date.now() > 60 * 1000)) return;
+    メール = o.e || メール;
+    置き場所.forEach(function (el) { el.style.display = 'none'; }); ログイン案内を消す(); 知らせる();
+    if (待っている) { var f = 待っている; 待っている = null; f(); }
+  }); } catch (e) {}
   function 知らせる() {
     try {
       global.dispatchEvent(new CustomEvent('fm-signin', { detail: { email: メール } }));
